@@ -1,6 +1,7 @@
 import json
 from io import BytesIO
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 from pypdf import PdfWriter
@@ -19,7 +20,13 @@ from app.rag.ingestion import DocumentIngestionService
 from app.rag.postgres import PgVectorChunkRepository
 from app.rag.repository import InMemoryChunkRepository
 from app.rag.retrieval import RetrievalService
-from app.rag.types import AgriculturalDocument, RetrievalFilter, SourceMetadata
+from app.rag.types import (
+    AgriculturalDocument,
+    DocumentChunk,
+    RetrievalFilter,
+    RetrievedChunk,
+    SourceMetadata,
+)
 from app.rag.web import fetch_web_document
 
 
@@ -879,3 +886,28 @@ def test_retrieval_falls_back_to_lexical_search_when_embedding_fails() -> None:
 
     assert len(results) == 1
     assert results[0].chunk.metadata.source_id == "sugarcane-irrigation"
+
+
+def test_source_documents_deduplicates_chunks_and_returns_empty_for_no_results() -> None:
+    source = metadata(source_id="shared-guide", source_uri="https://example.org/guide")
+    document_id = uuid4()
+    results = [
+        RetrievedChunk(
+            DocumentChunk(document_id, uuid4(), "first chunk", source, 0),
+            0.9,
+        ),
+        RetrievedChunk(
+            DocumentChunk(document_id, uuid4(), "second chunk", source, 1),
+            0.8,
+        ),
+    ]
+
+    assert RetrievalService.source_documents(results) == [
+        {
+            "source_id": "shared-guide",
+            "title": "Irrigation guide",
+            "publisher": "Agriculture Department",
+            "source_uri": "https://example.org/guide",
+        }
+    ]
+    assert RetrievalService.source_documents([]) == []

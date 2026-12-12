@@ -230,7 +230,17 @@ def test_broad_agriculture_questions_are_routed_to_knowledge(question: str) -> N
     )
 
 
+@pytest.mark.parametrize(
+    "question",
+    (
+        "Hello!",
+        "What can you do?",
+        "How do airplanes fly?",
+        "What is the capital of France?",
+    ),
+)
 def test_clearly_general_question_skips_agricultural_rag(
+    question: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class FakeSession:
@@ -254,7 +264,7 @@ def test_clearly_general_question_skips_agricultural_rag(
             pass
 
         def respond(self, _question: str, _language: str, _context: str) -> str:
-            return "The capital of France is Paris."
+            return "General answer."
 
     monkeypatch.setattr(conversation_service, "AgriculturalChatPipeline", UnexpectedPipeline)
     monkeypatch.setattr(
@@ -270,13 +280,11 @@ def test_clearly_general_question_skips_agricultural_rag(
     _conversation, message, intent, result = conversation_service.handle_message(
         FakeSession(),
         USER_ID,
-        ConversationMessageRequest(
-            content="What is the capital of France?", language="en"
-        ),
+        ConversationMessageRequest(content=question, language="en"),
     )
 
     assert intent is conversation_service.WeatherIntent.UNKNOWN
-    assert message.content == "The capital of France is Paris."
+    assert message.content == "General answer."
     assert result is None
 
 

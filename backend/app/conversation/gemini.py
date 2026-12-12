@@ -103,7 +103,13 @@ class GeminiChatService:
                             "choosing one. For agricultural decisions, preserve the "
                             "supplied decision and reasons exactly; do not reverse or soften them. "
                             "Refer to supplied crop, farm conditions, and weather measurements "
-                            "when available."
+                            "when available. Format the reply as concise CommonMark: use short "
+                            "headings only when useful, blank lines between paragraphs, and "
+                            "bullets or numbered lists for steps. Use bold only for important "
+                            "labels. Write decision statuses exactly as READY, NEEDS_INPUT, or "
+                            "INSUFFICIENT_EVIDENCE when supplied. Do not escape Markdown markers "
+                            "unnecessarily. Do not include source URLs or a citations section; "
+                            "verified sources are rendered separately by the application."
                         )
                     }
                 ]

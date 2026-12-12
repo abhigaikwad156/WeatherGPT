@@ -11,19 +11,20 @@
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
+    "leaflet": "^1.9.4",
     "react": "latest",
     "react-dom": "latest",
-    "react-router-dom": "latest",
-    "leaflet": "^1.9.4",
     "react-leaflet": "^5.0.0",
+    "react-markdown": "10.1.0",
+    "react-router-dom": "latest",
     "vite": "latest"
   },
   "devDependencies": {
     "@eslint/js": "latest",
     "@testing-library/jest-dom": "latest",
     "@testing-library/react": "latest",
-    "@types/node": "latest",
     "@types/leaflet": "^1.9.22",
+    "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "eslint": "latest",

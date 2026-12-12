@@ -16,6 +16,7 @@ from app.conversation.agricultural_tools import (
     DatabaseWeatherContextTool,
 )
 from app.conversation.explanation import WeatherExplanationService
+from app.conversation.formatting import format_assistant_markdown
 from app.conversation.gemini import GeminiChatService
 from app.conversation.intents import WeatherIntent, detect_intent
 from app.conversation.weather_tool import WeatherResult, WeatherTool
@@ -141,7 +142,7 @@ def handle_message(
     assistant_message = Message(
         conversation_id=conversation.id,
         role=MessageRole.ASSISTANT,
-        content=explanation,
+        content=format_assistant_markdown(explanation),
     )
     session.add(assistant_message)
     session.flush()
@@ -191,15 +192,41 @@ def _is_agricultural_question(content: str) -> bool:
 
 
 def _is_clearly_general_question(content: str) -> bool:
-    normalized = " ".join(content.casefold().split())
+    normalized = " ".join(content.casefold().split()).strip("!?.,")
+    if normalized in {
+        "hello",
+        "hi",
+        "hey",
+        "good morning",
+        "good afternoon",
+        "good evening",
+        "thanks",
+        "thank you",
+    }:
+        return True
     return normalized.startswith(
         (
             "what is ",
+            "what are ",
+            "what can ",
+            "what do ",
+            "what does ",
+            "what should ",
             "who is ",
             "where is ",
             "when is ",
             "how many ",
             "how far ",
+            "how ",
+            "why ",
+            "which ",
+            "can you ",
+            "could you ",
+            "do you ",
+            "does ",
+            "is ",
+            "are ",
+            "will ",
             "tell me ",
             "explain ",
             "define ",
