@@ -72,8 +72,11 @@ def handle_message(
     agricultural_result = None
     knowledge_result = None
     retrieval_service = None
-    agricultural_question = intent == WeatherIntent.UNKNOWN or _is_agricultural_question(
+    agricultural_question = _is_agricultural_question(
         request.content
+    ) or (
+        intent == WeatherIntent.UNKNOWN
+        and not _is_clearly_general_question(request.content)
     )
     if agricultural_question:
         try:
@@ -168,6 +171,8 @@ def _is_agricultural_question(content: str) -> bool:
             "soil",
             "sugarcane",
             "sugar cane",
+            "wheat",
+            "leaf spot",
             "rainfall",
             "heavy rain",
             "कृषि",
@@ -181,6 +186,24 @@ def _is_agricultural_question(content: str) -> bool:
             "कीड",
             "पाऊस",
             "सिंचन",
+        )
+    )
+
+
+def _is_clearly_general_question(content: str) -> bool:
+    normalized = " ".join(content.casefold().split())
+    return normalized.startswith(
+        (
+            "what is ",
+            "who is ",
+            "where is ",
+            "when is ",
+            "how many ",
+            "how far ",
+            "tell me ",
+            "explain ",
+            "define ",
+            "translate ",
         )
     )
 

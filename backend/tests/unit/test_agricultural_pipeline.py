@@ -224,6 +224,56 @@ def test_broad_agriculture_questions_are_routed_to_knowledge(question: str) -> N
     )
 
 
+def test_clearly_general_question_skips_agricultural_rag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeSession:
+        def __init__(self) -> None:
+            self.items: list[object] = []
+
+        def add(self, item: object) -> None:
+            self.items.append(item)
+
+        def flush(self) -> None:
+            for item in self.items:
+                if isinstance(item, (Conversation, Message)) and item.id is None:
+                    item.id = uuid4()
+
+    class UnexpectedPipeline:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            raise AssertionError("General questions must not use the agricultural pipeline")
+
+    class FakeGemini:
+        def __init__(self, _settings: object) -> None:
+            pass
+
+        def respond(self, _question: str, _language: str, _context: str) -> str:
+            return "The capital of France is Paris."
+
+    monkeypatch.setattr(conversation_service, "AgriculturalChatPipeline", UnexpectedPipeline)
+    monkeypatch.setattr(
+        conversation_service,
+        "_retrieval_service",
+        lambda _session: (_ for _ in ()).throw(
+            AssertionError("General questions must not initialize RAG")
+        ),
+    )
+    monkeypatch.setattr(conversation_service, "GeminiChatService", FakeGemini)
+    monkeypatch.setattr(conversation_service.WeatherTool, "run", lambda *_args: None)
+
+    _conversation, message, intent, result = conversation_service.handle_message(
+        FakeSession(),
+        USER_ID,
+        ConversationMessageRequest(
+            content="What is the capital of France?", language="en"
+        ),
+    )
+
+    assert intent is conversation_service.WeatherIntent.UNKNOWN
+    assert message.content == "The capital of France is Paris."
+    assert result is None
+
+
 def test_general_agriculture_question_without_farm_uses_rag_and_returns_citations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -278,13 +328,14 @@ def test_general_agriculture_question_without_farm_uses_rag_and_returns_citation
     monkeypatch.setattr(conversation_service, "GeminiChatService", FakeGemini)
     monkeypatch.setattr(conversation_service.WeatherTool, "run", lambda *_args: None)
 
-    conversation, message, _intent, result = conversation_service.handle_message(
+    conversation, message, intent, result = conversation_service.handle_message(
         FakeSession(),
         USER_ID,
         ConversationMessageRequest(content="What are the stages of sugarcane?", language="en"),
     )
 
     assert conversation.id is not None
+    assert intent is conversation_service.WeatherIntent.UNKNOWN
     assert message.content == "Sugarcane grows through several stages."
     assert "Sugarcane Production Guide" in gemini_context[0]
     assert result.citations[0]["publisher"] == "ICAR Sugarcane Breeding Institute"
