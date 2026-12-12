@@ -79,3 +79,22 @@ class RetrievalService:
             }
             for result in results
         ]
+
+    @staticmethod
+    def source_documents(results: list[RetrievedChunk]) -> list[dict[str, object]]:
+        documents: list[dict[str, object]] = []
+        seen_source_ids: set[str] = set()
+        for result in results:
+            metadata = result.chunk.metadata
+            if metadata.source_id in seen_source_ids:
+                continue
+            seen_source_ids.add(metadata.source_id)
+            documents.append(
+                {
+                    "source_id": metadata.source_id,
+                    "title": metadata.title,
+                    "publisher": metadata.publisher,
+                    "source_uri": metadata.source_uri,
+                }
+            )
+        return documents

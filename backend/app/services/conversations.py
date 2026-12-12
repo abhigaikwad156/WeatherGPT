@@ -107,9 +107,9 @@ def handle_message(
         if retrieval_service is None:
             retrieval_service = _retrieval_service(session)
         retrieved = retrieval_service.retrieve(request.content)
-        sources = RetrievalService.context(retrieved)
+        sources = RetrievalService.source_documents(retrieved)
         knowledge_result = AgriculturalKnowledgeResult(
-            citations=[item["source"] for item in sources]
+            citations=sources
         )
     result = (
         None

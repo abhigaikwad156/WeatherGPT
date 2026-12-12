@@ -143,7 +143,11 @@ def test_agricultural_knowledge_is_retrieved_with_citations() -> None:
         repository, HashEmbeddingProvider(), {"Agriculture Department"}
     )
     ingestion.ingest(
-        b"Spraying should follow the approved product label and local guidance.",
+        (
+            "Spraying should follow the approved product label and local guidance. "
+            "Sugarcane stages should be considered. "
+            + ("Sugarcane stages " * 100)
+        ).encode(),
         "text/plain",
         SourceMetadata(
             "spray-1",
@@ -157,6 +161,8 @@ def test_agricultural_knowledge_is_retrieved_with_citations() -> None:
         USER_ID, "Should I spray my soybean?", language="en", farm_id=FARM_ID
     )
     assert result.retrieved
+    assert len(result.retrieved) > 1
+    assert len(result.citations) == 1
     assert result.citations[0]["source_id"] == "spray-1"
     assert "Spraying guide" in result.explanation
     assert "Spraying should follow the approved product label" in result.explanation

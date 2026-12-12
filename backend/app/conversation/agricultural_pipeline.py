@@ -290,15 +290,7 @@ class AgriculturalPipelineResult:
 
     @property
     def citations(self) -> list[dict[str, object]]:
-        return [
-            {
-                "source_id": item.chunk.metadata.source_id,
-                "title": item.chunk.metadata.title,
-                "publisher": item.chunk.metadata.publisher,
-                "source_uri": item.chunk.metadata.source_uri,
-            }
-            for item in self.retrieved
-        ]
+        return RetrievalService.source_documents(list(self.retrieved))
 
 
 class AgriculturalChatPipeline:
