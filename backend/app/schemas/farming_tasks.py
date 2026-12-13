@@ -37,6 +37,42 @@ class GeneratedFarmingTask(BaseModel):
         return normalized
 
 
+class FarmingTaskProposal(GeneratedFarmingTask):
+    reason: str = Field(min_length=10, max_length=500)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class FarmingAgentRequest(BaseModel):
+    farm_id: UUID
+    request: str = Field(min_length=3, max_length=2_000)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class FarmingAgentApproval(BaseModel):
+    farm_id: UUID
+    summary: str = Field(min_length=10, max_length=500)
+    tasks: list[FarmingTaskProposal] = Field(min_length=1, max_length=20)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class FarmingAgentEvent(BaseModel):
+    type: Literal["tool_call", "tool_result", "status"]
+    name: str
+    detail: str = Field(max_length=500)
+
+
+class FarmingAgentResponse(BaseModel):
+    status: Literal["awaiting_approval", "completed"]
+    summary: str
+    tasks: list[FarmingTaskProposal]
+    events: list[FarmingAgentEvent]
+    iterations: int = Field(ge=1, le=8)
+    schedule: "FarmingScheduleResponse | None" = None
+
+
 class GeneratedFarmingSchedule(BaseModel):
     summary: str = Field(min_length=10, max_length=500)
     tasks: list[GeneratedFarmingTask] = Field(min_length=1, max_length=20)

@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { weatherGptApi } from "../api/weatherGpt";
+import type { GeocodedPlace } from "../api/types";
 import { LocationMapPicker, type FarmLocationSelection } from "./LocationMapPicker";
 
 const mapState = vi.hoisted(() => ({
@@ -117,7 +118,96 @@ beforeEach(() => {
   vi.mocked(weatherGptApi.reverseGeocodeLocation).mockReset();
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+test("does not search until the query contains three characters", async () => {
+  vi.useFakeTimers();
+  renderPicker();
+
+  fireEvent.change(screen.getByRole("searchbox", { name: /search village/i }), {
+    target: { value: "Sa" }
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(500);
+  });
+
+  expect(weatherGptApi.searchLocations).not.toHaveBeenCalled();
+  vi.useRealTimers();
+});
+
+test("debounces autocomplete searches", async () => {
+  vi.useFakeTimers();
+  vi.mocked(weatherGptApi.searchLocations).mockResolvedValue([]);
+  renderPicker();
+
+  fireEvent.change(screen.getByRole("searchbox", { name: /search village/i }), {
+    target: { value: "Satara" }
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(399);
+  });
+  expect(weatherGptApi.searchLocations).not.toHaveBeenCalled();
+
+  await act(async () => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(weatherGptApi.searchLocations).toHaveBeenCalledWith("Satara");
+  vi.useRealTimers();
+});
+
+test("ignores a stale autocomplete response", async () => {
+  vi.useFakeTimers();
+  let resolveFirst: (places: GeocodedPlace[]) => void = () => undefined;
+  let resolveSecond: (places: GeocodedPlace[]) => void = () => undefined;
+  vi.mocked(weatherGptApi.searchLocations)
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+  renderPicker();
+  const input = screen.getByRole("searchbox", { name: /search village/i });
+
+  fireEvent.change(input, { target: { value: "Sat" } });
+  await act(async () => { vi.advanceTimersByTime(400); });
+  fireEvent.change(input, { target: { value: "Satara" } });
+  await act(async () => { vi.advanceTimersByTime(400); });
+
+  await act(async () => {
+    resolveFirst([{ latitude: "18", longitude: "74", location_name: "Old result", city: null, district: null }]);
+  });
+  expect(screen.queryByText("Old result")).not.toBeInTheDocument();
+
+  await act(async () => {
+    resolveSecond([{ latitude: "17.68", longitude: "74.02", location_name: "Satara, Maharashtra", city: "Satara", district: null }]);
+    await Promise.resolve();
+  });
+  expect(screen.getByText("Satara, Maharashtra")).toBeInTheDocument();
+  vi.useRealTimers();
+});
+
+test("clearing the query clears autocomplete suggestions", async () => {
+  vi.mocked(weatherGptApi.searchLocations).mockResolvedValue([
+    { latitude: "18", longitude: "74", location_name: "Satara", city: "Satara", district: null }
+  ]);
+  renderPicker();
+  const input = screen.getByRole("searchbox", { name: /search village/i });
+  fireEvent.change(input, { target: { value: "Satara" } });
+  await waitFor(() => expect(screen.getByRole("listbox")).toBeInTheDocument());
+  fireEvent.change(input, { target: { value: "" } });
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  expect(weatherGptApi.searchLocations).toHaveBeenCalledOnce();
+});
+
+test("shows an empty-results message after autocomplete returns no places", async () => {
+  vi.mocked(weatherGptApi.searchLocations).mockResolvedValue([]);
+  renderPicker();
+  fireEvent.change(screen.getByRole("searchbox", { name: /search village/i }), {
+    target: { value: "Unknown" }
+  });
+
+  expect(await screen.findByText(/no matching places/i)).toBeInTheDocument();
+});
 
 test("opens on Maharashtra when no farm location is selected", () => {
   renderPicker();

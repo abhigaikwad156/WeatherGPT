@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 
 import type {
   Farm,
+  FarmingAgentResponse,
   FarmingSchedule,
   FarmingTask,
   FarmingTaskPriority
@@ -20,6 +21,9 @@ export function FarmingPlannerPage() {
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [agentRequest, setAgentRequest] = useState("Plan the next farming activities for this farm.");
+  const [agent, setAgent] = useState<FarmingAgentResponse | null>(null);
+  const [agentBusy, setAgentBusy] = useState(false);
 
   const loadTasks = useCallback(async (selectedFarmId: string) => {
     if (!selectedFarmId) return;
@@ -84,6 +88,37 @@ export function FarmingPlannerPage() {
       );
     } finally {
       setGenerating(false);
+    }
+  }
+
+  async function runAgent() {
+    if (!farmId || agentBusy || !agentRequest.trim()) return;
+    setAgentBusy(true);
+    setActionError(null);
+    try {
+      setAgent(await weatherGptApi.runFarmingAgent(farmId, agentRequest.trim()));
+    } catch (caught) {
+      setActionError(caught instanceof Error ? caught.message : "Unable to run the farming agent.");
+    } finally {
+      setAgentBusy(false);
+    }
+  }
+
+  async function approveAgent() {
+    if (!farmId || !agent || agent.status !== "awaiting_approval" || agentBusy) return;
+    setAgentBusy(true);
+    setActionError(null);
+    try {
+      const completed = await weatherGptApi.approveFarmingAgent(farmId, agent.summary, agent.tasks);
+      setAgent(completed);
+      if (completed.schedule) {
+        setSchedule(completed.schedule);
+        setTasks(completed.schedule.tasks);
+      }
+    } catch (caught) {
+      setActionError(caught instanceof Error ? caught.message : "Unable to save the approved plan.");
+    } finally {
+      setAgentBusy(false);
     }
   }
 
@@ -184,6 +219,59 @@ export function FarmingPlannerPage() {
               pesticide doses, fertilizer quantities, and safety instructions require local
               agronomist review.
             </p>
+            <div className="planner-agent">
+              <div className="card-heading">
+                <div>
+                  <p className="eyebrow">Tool-using Gemini agent</p>
+                  <h2>Plan with farm context</h2>
+                </div>
+                {agent && <small>{agent.status === "awaiting_approval" ? "Awaiting approval" : "Saved"}</small>}
+              </div>
+              <label>
+                Farmer request
+                <textarea
+                  value={agentRequest}
+                  onChange={(event) => setAgentRequest(event.target.value)}
+                  minLength={3}
+                  maxLength={2000}
+                />
+              </label>
+              <div className="location-actions">
+                <button type="button" className="primary-button" onClick={() => void runAgent()} disabled={agentBusy}>
+                  {agentBusy ? "Agent is working…" : "Ask agent to plan"}
+                </button>
+                {agent?.status === "awaiting_approval" && (
+                  <button type="button" className="secondary-button" onClick={() => void approveAgent()} disabled={agentBusy}>
+                    Approve and save tasks
+                  </button>
+                )}
+                {agent?.status === "awaiting_approval" && (
+                  <button type="button" className="secondary-button" onClick={() => setAgent(null)} disabled={agentBusy}>
+                    Reject proposal
+                  </button>
+                )}
+              </div>
+              {agent && (
+                <div className="planner-agent-result">
+                  <strong>{agent.summary}</strong>
+                  <p>Reasoning used {agent.iterations} iteration{agent.iterations === 1 ? "" : "s"}.</p>
+                  <ol>
+                    {agent.tasks.map((task) => (
+                      <li key={`${task.name}-${task.suggested_date}`}>
+                        <strong>{task.name}</strong> · {task.suggested_date} · {task.priority}
+                        <p>{task.reason}</p>
+                      </li>
+                    ))}
+                  </ol>
+                  <details>
+                    <summary>Agent actions</summary>
+                    <ul>
+                      {agent.events.map((event, index) => <li key={`${event.name}-${index}`}>{event.type}: {event.name} — {event.detail}</li>)}
+                    </ul>
+                  </details>
+                </div>
+              )}
+            </div>
             {actionError && <p className="form-error" role="alert">{actionError}</p>}
           </Card>
 

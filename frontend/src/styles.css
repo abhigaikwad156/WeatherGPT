@@ -119,18 +119,19 @@ button, input, textarea, select { font: inherit; } button { cursor: pointer; } a
 .farm-location-picker { display: grid; gap: 12px; min-width: 0; }
 .location-search-form { display: grid; gap: 7px; }
 .location-search-form label { color: #365a46; font-size: .85rem; font-weight: 700; }
+.location-search-area { position: relative; }
 .location-search-controls { display: flex; gap: 8px; }
 .location-search-controls input { min-width: 0; flex: 1; border: 1px solid #cbdace; border-radius: 8px; padding: 11px; outline-color: #4f9765; }
 .farm-location-map { width: 100%; height: min(54vh, 430px); min-height: 280px; border: 1px solid #dce7dc; border-radius: 10px; z-index: 0; }
 .farm-location-map .leaflet-control-attribution { font-size: 10px; }
-.location-search-results { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.location-search-results { position: absolute; top: calc(100% + 5px); left: 0; right: 84px; z-index: 4; display: grid; gap: 5px; max-height: 260px; overflow-y: auto; margin: 0; padding: 5px; list-style: none; background: white; border: 1px solid #dce7dc; border-radius: 10px; box-shadow: 0 12px 24px #244b321c; }
 .location-search-results button { display: flex; width: 100%; justify-content: space-between; gap: 12px; border: 1px solid #dce7dc; border-radius: 8px; padding: 10px; background: #fbfdf9; color: #244b33; text-align: left; }
 .location-search-results button span { color: #688070; font-size: .75rem; white-space: nowrap; }
-.location-search-results button:hover { background: #eef7e9; }
+.location-search-results button:hover, .location-search-results li[aria-selected="true"] button { background: #eef7e9; }
 .location-search-form .location-picker-note { margin-top: 0; }
 .farm-location-picker .location-confirmation { display: grid; gap: 4px; }
 .farm-location-picker .location-confirmation > p { overflow-wrap: anywhere; }
-@media (max-width: 550px) { .location-search-controls { flex-direction: column; }.farm-location-map { min-height: 260px; height: 42vh; }.location-search-results button { flex-direction: column; gap: 4px; } }
+@media (max-width: 550px) { .location-search-controls { flex-direction: column; }.farm-location-map { min-height: 260px; height: 42vh; }.location-search-results { position: static; max-height: 220px; }.location-search-results button { flex-direction: column; gap: 4px; } }
 
 /* Small-screen layout: keep controls usable from 320px without changing desktop layout. */
 @media (max-width: 550px) {

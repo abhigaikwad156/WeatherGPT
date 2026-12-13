@@ -1,11 +1,15 @@
 """Gemini-backed natural-language responses for the conversational API."""
 
 import json
-from collections.abc import Mapping
+import logging
+import time
+from collections.abc import Callable, Mapping
 
 import httpx
 
 from app.core.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 class GeminiError(RuntimeError):
@@ -30,6 +34,8 @@ class GeminiChatService:
     def __init__(self, settings: Settings, client: httpx.Client | None = None) -> None:
         self.api_key = settings.gemini_api_key
         self.model = settings.gemini_model
+        self.max_retries = settings.gemini_max_retries
+        self.retry_backoff_seconds = settings.gemini_retry_backoff_seconds
         self.client = client or httpx.Client(timeout=60)
 
     def respond(self, question: str, language: str, verified_context: str) -> str:
@@ -41,9 +47,9 @@ class GeminiChatService:
             question, language, verified_context, self._initial_max_output_tokens
         )
         try:
-            response_payload = self._generate(payload)
+            response_payload = self._generate_with_retries(payload)
             if self._finish_reason(response_payload) == "MAX_TOKENS":
-                response_payload = self._generate(
+                response_payload = self._generate_with_retries(
                     self._request_payload(
                         question, language, verified_context, self._retry_max_output_tokens
                     )
@@ -146,9 +152,9 @@ class GeminiChatService:
             self._retry_max_output_tokens,
         )
         try:
-            response_payload = self._generate(payload)
+            response_payload = self._generate_with_retries(payload)
             if self._finish_reason(response_payload) == "MAX_TOKENS":
-                response_payload = self._generate(
+                response_payload = self._generate_with_retries(
                     self._json_request_payload(
                         system_instruction,
                         prompt,
@@ -184,9 +190,7 @@ class GeminiChatService:
         max_output_tokens: int,
     ) -> dict[str, object]:
         return {
-            "system_instruction": {
-                "parts": [{"text": system_instruction}]
-            },
+            "system_instruction": {"parts": [{"text": system_instruction}]},
             "contents": [
                 {
                     "role": "user",
@@ -282,6 +286,172 @@ class GeminiChatService:
         if not isinstance(result, Mapping):
             raise ValueError("Gemini response must be an object")
         return result
+
+    def _generate_with_retries(self, payload: Mapping[str, object]) -> Mapping[str, object]:
+        last_error: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                return self._generate(payload)
+            except httpx.HTTPStatusError as error:
+                last_error = error
+                if error.response.status_code not in {429, 500, 502, 503, 504}:
+                    raise
+                if attempt >= self.max_retries:
+                    raise
+                delay = self._retry_delay(error, attempt)
+            except httpx.TransportError as error:
+                last_error = error
+                if attempt >= self.max_retries:
+                    raise
+                delay = self.retry_backoff_seconds * (2**attempt)
+            time.sleep(delay)
+        raise RuntimeError("Gemini retry loop ended without a result") from last_error
+
+    def run_tool_agent(
+        self,
+        *,
+        system_instruction: str,
+        prompt: str,
+        tools: list[dict[str, object]],
+        response_schema: Mapping[str, object],
+        tool_executor: Callable[[str, Mapping[str, object]], Mapping[str, object]],
+        max_iterations: int = 8,
+    ) -> tuple[Mapping[str, object], list[dict[str, str]], int]:
+        """Run a bounded Gemini function-calling loop and return its final JSON."""
+        if not self.api_key:
+            raise GeminiConfigurationError(
+                "Gemini is not configured. Set GEMINI_API_KEY and restart the backend."
+            )
+        contents: list[dict[str, object]] = [{"role": "user", "parts": [{"text": prompt}]}]
+        events: list[dict[str, str]] = []
+        executed: dict[str, Mapping[str, object]] = {}
+        payload = self._agent_payload(system_instruction, contents, tools, response_schema)
+
+        for iteration in range(1, max_iterations + 1):
+            try:
+                response = self._generate_with_retries(payload)
+            except httpx.HTTPStatusError as error:
+                raise GeminiResponseError(self._http_error_message(error)) from error
+            except httpx.TimeoutException as error:
+                raise GeminiResponseError(
+                    "Gemini did not respond before the request timed out."
+                ) from error
+            except httpx.HTTPError as error:
+                raise GeminiResponseError("Could not connect to Gemini.") from error
+            candidate = self._first_candidate(response)
+            if candidate is None:
+                raise GeminiResponseError("Gemini returned no agent response.")
+            model_content = candidate.get("content")
+            if not isinstance(model_content, Mapping):
+                raise GeminiResponseError("Gemini returned an invalid agent response.")
+            parts = model_content.get("parts")
+            if not isinstance(parts, list):
+                raise GeminiResponseError("Gemini returned an invalid agent response.")
+            function_calls = [
+                part.get("functionCall")
+                for part in parts
+                if isinstance(part, Mapping) and isinstance(part.get("functionCall"), Mapping)
+            ]
+            if not function_calls:
+                text = self._response_text(response)
+                if not text:
+                    raise GeminiResponseError("Gemini returned no final agent response.")
+                try:
+                    parsed = self._parse_json_object(text)
+                except json.JSONDecodeError as error:
+                    raise GeminiResponseError("Gemini returned invalid agent JSON.") from error
+                if not isinstance(parsed, Mapping):
+                    raise GeminiResponseError("Gemini agent response must be a JSON object.")
+                logger.info("Farming agent final response keys: %s", sorted(parsed))
+                return parsed, events, iteration
+
+            contents.append({"role": "model", "parts": parts})
+            tool_parts: list[dict[str, object]] = []
+            for function_call in function_calls:
+                name = function_call.get("name")
+                arguments = function_call.get("args", {})
+                if not isinstance(name, str) or not isinstance(arguments, Mapping):
+                    raise GeminiResponseError("Gemini returned invalid tool arguments.")
+                key = json.dumps({"name": name, "args": arguments}, sort_keys=True, default=str)
+                events.append({"type": "tool_call", "name": name, "detail": "Executing tool."})
+                if key in executed:
+                    result = executed[key]
+                    detail = "Reused duplicate tool result."
+                else:
+                    logger.info("Farming agent tool call: %s", name)
+                    try:
+                        result = tool_executor(name, arguments)
+                    except Exception:
+                        logger.exception("Farming agent tool failed: %s", name)
+                        raise
+                    executed[key] = result
+                    detail = "Tool completed."
+                events.append({"type": "tool_result", "name": name, "detail": detail})
+                tool_parts.append(
+                    {
+                        "functionResponse": {
+                            "name": name,
+                            "response": {"result": result},
+                        }
+                    }
+                )
+            contents.append({"role": "user", "parts": tool_parts})
+            payload = self._agent_payload(system_instruction, contents, tools, response_schema)
+
+        raise GeminiResponseError(
+            f"Gemini agent reached the maximum of {max_iterations} reasoning iterations."
+        )
+
+    @staticmethod
+    def _parse_json_object(text: str) -> object:
+        normalized = text.strip()
+        if normalized.startswith("```"):
+            normalized = normalized.split("\n", 1)[1] if "\n" in normalized else normalized
+            if normalized.rstrip().endswith("```"):
+                normalized = normalized.rstrip()[:-3].rstrip()
+        try:
+            return json.loads(normalized)
+        except json.JSONDecodeError as original_error:
+            start = normalized.find("{")
+            end = normalized.rfind("}")
+            if start < 0 or end <= start:
+                raise original_error
+            return json.loads(normalized[start : end + 1])
+
+    def _agent_payload(
+        self,
+        system_instruction: str,
+        contents: list[dict[str, object]],
+        tools: list[dict[str, object]],
+        response_schema: Mapping[str, object],
+    ) -> dict[str, object]:
+        return {
+            "system_instruction": {"parts": [{"text": system_instruction}]},
+            "contents": contents,
+            "tools": tools,
+            "generationConfig": {
+                "temperature": 0.3,
+                "maxOutputTokens": self._retry_max_output_tokens,
+                "thinkingConfig": {"thinkingLevel": "low"},
+            },
+        }
+
+    @staticmethod
+    def _first_candidate(payload: Mapping[str, object]) -> Mapping[str, object] | None:
+        candidates = payload.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            return None
+        candidate = candidates[0]
+        return candidate if isinstance(candidate, Mapping) else None
+
+    def _retry_delay(self, error: httpx.HTTPStatusError, attempt: int) -> float:
+        retry_after = error.response.headers.get("Retry-After")
+        try:
+            if retry_after is not None:
+                return min(max(float(retry_after), 0.0), 60.0)
+        except ValueError:
+            pass
+        return self.retry_backoff_seconds * (2**attempt)
 
     @staticmethod
     def _http_error_message(error: httpx.HTTPStatusError) -> str:

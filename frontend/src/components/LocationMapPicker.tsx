@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import L from "leaflet";
 import {
   MapContainer,
@@ -124,6 +124,7 @@ export function LocationMapPicker({
   const [query, setQuery] = useState("");
   const [searchResults, setSearchResults] = useState<GeocodedPlace[]>([]);
   const [searching, setSearching] = useState(false);
+  const [highlightedResult, setHighlightedResult] = useState(-1);
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(
     initialLocation && !initialCoordinatesAreValid
@@ -133,27 +134,99 @@ export function LocationMapPicker({
   const [status, setStatus] = useState<string | null>(null);
   const [mapReady, setMapReady] = useState(false);
   const [mapVisible, setMapVisible] = useState(false);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchRequestIdRef = useRef(0);
+  const lastRequestedQueryRef = useRef<string | null>(null);
+  const pickerRef = useRef<HTMLElement | null>(null);
+
+  function clearSearchTimer() {
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+  }
+
+  async function requestSearch(normalizedQuery: string, requestId: number) {
+    try {
+      const results = await weatherGptApi.searchLocations(normalizedQuery);
+      if (requestId !== searchRequestIdRef.current) return;
+      setSearchResults(results);
+      setHighlightedResult(-1);
+      if (!results.length) {
+        setStatus("No matching places found. You can still select directly on the map.");
+      }
+    } catch {
+      if (requestId !== searchRequestIdRef.current) return;
+      setSearchResults([]);
+      setHighlightedResult(-1);
+      setError("Place search is temporarily unavailable. You can still select directly on the map.");
+    } finally {
+      if (requestId === searchRequestIdRef.current) setSearching(false);
+    }
+  }
+
+  useEffect(() => {
+    const normalizedQuery = query.trim();
+    clearSearchTimer();
+    searchRequestIdRef.current += 1;
+    const requestId = searchRequestIdRef.current;
+
+    if (normalizedQuery.length < 3) {
+      setSearchResults([]);
+      setHighlightedResult(-1);
+      setSearching(false);
+      setError(null);
+      setStatus(null);
+      return;
+    }
+
+    setError(null);
+    setStatus(null);
+    if (lastRequestedQueryRef.current === normalizedQuery) return;
+
+    searchTimerRef.current = setTimeout(() => {
+      searchTimerRef.current = null;
+      lastRequestedQueryRef.current = normalizedQuery;
+      setSearching(true);
+      void requestSearch(normalizedQuery, requestId);
+    }, 400);
+
+    return clearSearchTimer;
+  }, [query]);
+
+  useEffect(() => {
+    function dismissSearchResults(event: PointerEvent) {
+      if (pickerRef.current && !pickerRef.current.contains(event.target as Node)) {
+        setSearchResults([]);
+        setHighlightedResult(-1);
+      }
+    }
+    document.addEventListener("pointerdown", dismissSearchResults);
+    return () => document.removeEventListener("pointerdown", dismissSearchResults);
+  }, []);
+
+  useEffect(() => () => {
+    clearSearchTimer();
+    searchRequestIdRef.current += 1;
+  }, []);
 
   async function searchPlaces(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (query.trim().length < 3) {
+    const normalizedQuery = query.trim();
+    if (normalizedQuery.length < 3) {
       setError("Enter at least 3 characters to search.");
       setSearchResults([]);
       return;
     }
+    clearSearchTimer();
+    if (lastRequestedQueryRef.current === normalizedQuery) return;
+    searchRequestIdRef.current += 1;
+    const requestId = searchRequestIdRef.current;
+    lastRequestedQueryRef.current = normalizedQuery;
     setSearching(true);
     setError(null);
     setStatus(null);
-    try {
-      const results = await weatherGptApi.searchLocations(query.trim());
-      setSearchResults(results);
-      if (!results.length) setStatus("No matching places found. You can still select directly on the map.");
-    } catch {
-      setSearchResults([]);
-      setError("Place search is temporarily unavailable. You can still select directly on the map.");
-    } finally {
-      setSearching(false);
-    }
+    void requestSearch(normalizedQuery, requestId);
   }
 
   async function resolveSelectedPlace() {
@@ -194,44 +267,83 @@ export function LocationMapPicker({
       longitude,
       location_name: place.location_name
     });
+    setQuery(place.location_name);
     setSearchResults([]);
+    setHighlightedResult(-1);
+    lastRequestedQueryRef.current = place.location_name.trim();
     setError(null);
     setStatus(`${place.location_name} selected.`);
   }
 
+  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (!searchResults.length) {
+      if (event.key === "Escape") setSearchResults([]);
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setHighlightedResult((index) => (index + 1) % searchResults.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setHighlightedResult((index) => (index <= 0 ? searchResults.length - 1 : index - 1));
+    } else if (event.key === "Enter" && highlightedResult >= 0) {
+      event.preventDefault();
+      selectSearchResult(searchResults[highlightedResult]);
+    } else if (event.key === "Escape") {
+      setSearchResults([]);
+      setHighlightedResult(-1);
+    }
+  }
+
   return (
-    <section className="farm-location-picker" aria-label="Choose farm location">
+    <section ref={pickerRef} className="farm-location-picker" aria-label="Choose farm location">
       <form className="location-search-form" onSubmit={searchPlaces}>
         <label htmlFor="location-search">Search village, town, district, or address</label>
-        <div className="location-search-controls">
-          <input
-            id="location-search"
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            minLength={3}
-            maxLength={120}
-            placeholder="Type a place and press Search"
-          />
-          <button type="submit" className="secondary-button" disabled={searching}>
-            {searching ? "Searching…" : "Search"}
-          </button>
-        </div>
-        <p className="location-picker-note">Search runs only when you press the button; no autocomplete requests are sent.</p>
-      </form>
+        <div className="location-search-area">
+          <div className="location-search-controls">
+            <input
+              id="location-search"
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              minLength={3}
+              maxLength={120}
+              placeholder="Type a place to search"
+              aria-autocomplete="list"
+              aria-expanded={searchResults.length > 0}
+              aria-controls="location-search-results"
+              aria-activedescendant={highlightedResult >= 0 ? `location-result-${highlightedResult}` : undefined}
+            />
+            <button type="submit" className="secondary-button" disabled={searching}>
+              {searching ? "Searching…" : "Search"}
+            </button>
+          </div>
 
-      {searchResults.length > 0 && (
-        <ul className="location-search-results" aria-label="Search results">
-          {searchResults.map((place) => (
-            <li key={`${place.latitude},${place.longitude},${place.location_name}`}>
-              <button type="button" onClick={() => selectSearchResult(place)}>
-                <strong>{place.location_name}</strong>
-                <span>{Number(place.latitude).toFixed(5)}, {Number(place.longitude).toFixed(5)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+          {searching && <p className="location-picker-note" role="status">Searching for places…</p>}
+
+          {searchResults.length > 0 && (
+            <ul id="location-search-results" className="location-search-results" aria-label="Search results" role="listbox">
+              {searchResults.map((place, index) => (
+                <li key={`${place.latitude},${place.longitude},${place.location_name}`} role="option" aria-selected={index === highlightedResult}>
+                  <button
+                    id={`location-result-${index}`}
+                    type="button"
+                    onMouseEnter={() => setHighlightedResult(index)}
+                    onClick={() => selectSearchResult(place)}
+                  >
+                    <strong>{place.location_name}</strong>
+                    <span>
+                      {[place.city, place.district].filter(Boolean).join(" · ") ||
+                        `${Number(place.latitude).toFixed(5)}, ${Number(place.longitude).toFixed(5)}`}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </form>
 
       {error && <p className="form-error" role="alert">{error}</p>}
       {status && <p className="location-picker-note" role="status">{status}</p>}

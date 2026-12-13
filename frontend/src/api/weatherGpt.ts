@@ -13,6 +13,8 @@ import type {
   FarmWeather,
   FarmerProfile,
   FarmingSchedule,
+  FarmingAgentResponse,
+  FarmingTaskProposal,
   FarmingTask,
   FarmingTaskList,
   FarmingTaskPriority,
@@ -76,6 +78,16 @@ export const weatherGptApi = {
   generateFarmingTasks: (farmId: string) =>
     request<FarmingSchedule>(`/farming-tasks/generate?farm_id=${encodeURIComponent(farmId)}`, {
       method: "POST"
+    }),
+  runFarmingAgent: (farmId: string, farmerRequest: string) =>
+    request<FarmingAgentResponse>("/farming-tasks/agent", {
+      method: "POST",
+      body: JSON.stringify({ farm_id: farmId, request: farmerRequest })
+    }),
+  approveFarmingAgent: (farmId: string, summary: string, tasks: FarmingTaskProposal[]) =>
+    request<FarmingAgentResponse>("/farming-tasks/agent/approve", {
+      method: "POST",
+      body: JSON.stringify({ farm_id: farmId, summary, tasks })
     }),
   updateFarmingTask: (
     taskId: string,

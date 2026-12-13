@@ -17,17 +17,25 @@ from app.rag.embeddings import create_embedding_provider
 from app.rag.postgres import PgVectorChunkRepository
 from app.rag.retrieval import RetrievalService
 from app.schemas.farming_tasks import (
+    FarmingAgentApproval,
+    FarmingAgentRequest,
+    FarmingAgentResponse,
     FarmingScheduleResponse,
     FarmingTaskListResponse,
     FarmingTaskResponse,
     FarmingTaskUpdate,
+    GeneratedFarmingSchedule,
 )
+from app.services.farming_agent import FarmingAgentService
 from app.services.farming_tasks import (
     InvalidGeneratedScheduleError,
+    _planner_context,
     generate_farming_schedule,
     get_owned_farming_task,
     list_farming_tasks,
+    replace_farming_schedule,
     update_farming_task,
+    validate_generated_schedule,
 )
 from app.services.profiles import get_owned_farm
 from app.weather.factory import build_cache, build_provider
@@ -97,6 +105,121 @@ def generate_farming_task_schedule(
             status_code=409,
             detail="A farming schedule is already being generated for this farm.",
         ) from error
+    except SQLAlchemyError as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="The database is temporarily unavailable.",
+        ) from error
+
+
+@router.post("/agent", response_model=FarmingAgentResponse)
+def run_farming_agent(
+    request: FarmingAgentRequest,
+    user: CurrentUser,
+    session: DatabaseSession,
+) -> FarmingAgentResponse:
+    farm = _owned_farm(session, user.id, request.farm_id)
+    if farm is None:
+        raise HTTPException(status_code=404, detail="Farm not found")
+    settings = get_settings()
+    try:
+        result = FarmingAgentService(GeminiChatService(settings)).plan(
+            session,
+            user_id=user.id,
+            farm=farm,
+            request=request.request,
+            retrieval=_optional_retrieval(session, settings),
+            weather_service=_optional_weather(session, settings),
+            language=user.preferred_language,
+        )
+        return result
+    except GeminiError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except (ValueError, SQLAlchemyError) as error:
+        session.rollback()
+        raise HTTPException(
+            status_code=502 if isinstance(error, ValueError) else 503,
+            detail=(
+                "Gemini returned an invalid farming agent proposal."
+                if isinstance(error, ValueError)
+                else "The database is temporarily unavailable."
+            ),
+        ) from error
+
+
+@router.post("/agent/approve", response_model=FarmingAgentResponse)
+def approve_farming_agent_plan(
+    approval: FarmingAgentApproval,
+    user: CurrentUser,
+    session: DatabaseSession,
+) -> FarmingAgentResponse:
+    farm = _owned_farm(session, user.id, approval.farm_id)
+    if farm is None:
+        raise HTTPException(status_code=404, detail="Farm not found")
+    settings = get_settings()
+    crop = session.scalar(
+        select(FarmerCrop)
+        .options(joinedload(FarmerCrop.crop))
+        .where(
+            FarmerCrop.farm_id == farm.id,
+            FarmerCrop.farmer_id == user.id,
+            FarmerCrop.is_active.is_(True),
+        )
+        .order_by(FarmerCrop.created_at.desc())
+    )
+    try:
+        retrieval = _optional_retrieval(session, settings)
+        context, source_documents = _planner_context(
+            farm,
+            crop,
+            retrieval=retrieval,
+            weather_service=None,
+        )
+        generated = GeneratedFarmingSchedule.model_validate(
+            {
+                "summary": approval.summary,
+                "tasks": [task.model_dump(exclude={"reason"}) for task in approval.tasks],
+            }
+        )
+        validate_generated_schedule(
+            generated.model_dump(),
+            available_source_ids={
+                str(document["source_id"])
+                for document in source_documents
+                if document.get("source_id")
+            },
+            today=datetime.now(UTC).date(),
+        )
+        schedule = replace_farming_schedule(
+            session,
+            user_id=user.id,
+            farm=farm,
+            crop=crop,
+            output=generated,
+            source_documents=source_documents,
+            context_summary=context,
+            generation_model=settings.gemini_model,
+            generated_at=datetime.now(UTC),
+        )
+        session.commit()
+        return FarmingAgentResponse(
+            status="completed",
+            summary=approval.summary,
+            tasks=approval.tasks,
+            events=[
+                {
+                    "type": "status",
+                    "name": "approval",
+                    "detail": "Approved tasks were saved.",
+                }
+            ],
+            iterations=1,
+            schedule=schedule,
+        )
+    except InvalidGeneratedScheduleError as error:
+        session.rollback()
+        raise HTTPException(status_code=422, detail=str(error)) from error
     except SQLAlchemyError as error:
         session.rollback()
         raise HTTPException(

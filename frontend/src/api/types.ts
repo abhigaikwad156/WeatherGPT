@@ -307,6 +307,32 @@ export interface FarmingTaskList {
   tasks: FarmingTask[];
 }
 
+export interface FarmingTaskProposal {
+  name: string;
+  description: string;
+  reason: string;
+  suggested_date: string;
+  frequency: string;
+  priority: FarmingTaskPriority;
+  source_supported: boolean;
+  source_ids: string[];
+}
+
+export interface FarmingAgentEvent {
+  type: "tool_call" | "tool_result" | "status";
+  name: string;
+  detail: string;
+}
+
+export interface FarmingAgentResponse {
+  status: "awaiting_approval" | "completed";
+  summary: string;
+  tasks: FarmingTaskProposal[];
+  events: FarmingAgentEvent[];
+  iterations: number;
+  schedule: FarmingSchedule | null;
+}
+
 export interface ChatCard {
   type: "recommendation" | "weather" | "alert";
   recommendation?: RecommendationItem;
