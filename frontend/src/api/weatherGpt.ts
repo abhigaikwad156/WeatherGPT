@@ -12,6 +12,11 @@ import type {
   FarmLocation,
   FarmWeather,
   FarmerProfile,
+  FarmingSchedule,
+  FarmingTask,
+  FarmingTaskList,
+  FarmingTaskPriority,
+  FarmingTaskStatus,
   GeocodedPlace,
   RecommendationsResponse,
   ResolvedLocation
@@ -66,6 +71,29 @@ export const weatherGptApi = {
     request<FarmLocation>(`/farms/${farmId}/location/from-current`, { method: "POST" }),
   getFarmWeather: (farmId: string) => request<FarmWeather>(`/farms/${farmId}/weather`),
   getFarmCrops: (farmId: string) => request<Crop[]>(`/farms/${farmId}/crops`),
+  getFarmingTasks: (farmId: string) =>
+    request<FarmingTaskList>(`/farming-tasks?farm_id=${encodeURIComponent(farmId)}`),
+  generateFarmingTasks: (farmId: string) =>
+    request<FarmingSchedule>(`/farming-tasks/generate?farm_id=${encodeURIComponent(farmId)}`, {
+      method: "POST"
+    }),
+  updateFarmingTask: (
+    taskId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      suggested_date?: string;
+      frequency?: string;
+      priority?: FarmingTaskPriority;
+      status?: FarmingTaskStatus;
+    }
+  ) =>
+    request<FarmingTask>(`/farming-tasks/${taskId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload)
+    }),
+  deleteFarmingTask: (taskId: string) =>
+    request<void>(`/farming-tasks/${taskId}`, { method: "DELETE" }),
   getCropHealthReports: () => request<CropHealthReport[]>("/crop-health/reports"),
   analyzeCropHealth: (payload: {
     farm_id: string;

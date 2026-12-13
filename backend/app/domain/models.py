@@ -50,6 +50,17 @@ class RecommendationStatus(StrEnum):
     NOT_AVAILABLE = "not_available"
 
 
+class FarmingTaskPriority(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+class FarmingTaskStatus(StrEnum):
+    PENDING = "pending"
+    COMPLETED = "completed"
+
+
 class MessageRole(StrEnum):
     USER = "user"
     ASSISTANT = "assistant"
@@ -79,6 +90,12 @@ class User(TimestampMixin, Base):
     farmer_crops: Mapped[list["FarmerCrop"]] = relationship(back_populates="farmer")
     weather_alerts: Mapped[list["WeatherAlert"]] = relationship(back_populates="user")
     recommendations: Mapped[list["Recommendation"]] = relationship(back_populates="user")
+    farming_schedules: Mapped[list["FarmingSchedule"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    farming_tasks: Mapped[list["FarmingTask"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
     conversations: Mapped[list["Conversation"]] = relationship(back_populates="user")
     messages: Mapped[list["Message"]] = relationship(back_populates="sender")
     current_device_location: Mapped["UserCurrentLocation | None"] = relationship(
@@ -171,6 +188,12 @@ class Farm(TimestampMixin, Base):
     weather_forecasts: Mapped[list["WeatherForecast"]] = relationship(back_populates="farm")
     weather_alerts: Mapped[list["WeatherAlert"]] = relationship(back_populates="farm")
     recommendations: Mapped[list["Recommendation"]] = relationship(back_populates="farm")
+    farming_schedules: Mapped[list["FarmingSchedule"]] = relationship(
+        back_populates="farm", cascade="all, delete-orphan"
+    )
+    farming_tasks: Mapped[list["FarmingTask"]] = relationship(
+        back_populates="farm", cascade="all, delete-orphan"
+    )
     conversations: Mapped[list["Conversation"]] = relationship(back_populates="farm")
 
     @validates("latitude", "longitude")
@@ -223,6 +246,10 @@ class FarmerCrop(TimestampMixin, Base):
     crop: Mapped[Crop] = relationship(back_populates="farmer_crops")
     weather_alerts: Mapped[list["WeatherAlert"]] = relationship(back_populates="farmer_crop")
     recommendations: Mapped[list["Recommendation"]] = relationship(back_populates="farmer_crop")
+    farming_schedules: Mapped[list["FarmingSchedule"]] = relationship(
+        back_populates="farmer_crop"
+    )
+    farming_tasks: Mapped[list["FarmingTask"]] = relationship(back_populates="farmer_crop")
 
 
 class CropHealthReport(Base):
@@ -377,6 +404,84 @@ class Recommendation(TimestampMixin, Base):
     user: Mapped[User] = relationship(back_populates="recommendations")
     farm: Mapped[Farm] = relationship(back_populates="recommendations")
     farmer_crop: Mapped[FarmerCrop | None] = relationship(back_populates="recommendations")
+
+
+class FarmingSchedule(TimestampMixin, Base):
+    __tablename__ = "farming_schedules"
+    __table_args__ = (
+        UniqueConstraint("farm_id", name="uq_farming_schedules_farm"),
+        Index("ix_farming_schedules_user_generated", "user_id", "generated_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    farm_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("farms.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    farmer_crop_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("farmer_crops.id", ondelete="SET NULL"), index=True
+    )
+    generation_model: Mapped[str] = mapped_column(String(120), nullable=False)
+    summary: Mapped[str] = mapped_column(Text(), nullable=False)
+    source_documents: Mapped[list[dict[str, object]]] = mapped_column(JSONB(), nullable=False)
+    context_summary: Mapped[dict[str, object]] = mapped_column(JSONB(), nullable=False)
+    generated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="farming_schedules")
+    farm: Mapped[Farm] = relationship(back_populates="farming_schedules")
+    farmer_crop: Mapped[FarmerCrop | None] = relationship(back_populates="farming_schedules")
+    tasks: Mapped[list["FarmingTask"]] = relationship(
+        back_populates="schedule",
+        cascade="all, delete-orphan",
+        order_by="FarmingTask.suggested_date",
+    )
+
+
+class FarmingTask(TimestampMixin, Base):
+    __tablename__ = "farming_tasks"
+    __table_args__ = (
+        Index("ix_farming_tasks_user_suggested", "user_id", "suggested_date"),
+        Index("ix_farming_tasks_farm_status", "farm_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    schedule_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("farming_schedules.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    farm_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("farms.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    farmer_crop_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("farmer_crops.id", ondelete="SET NULL"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text(), nullable=False)
+    suggested_date: Mapped[date] = mapped_column(Date(), nullable=False)
+    frequency: Mapped[str] = mapped_column(String(80), nullable=False)
+    priority: Mapped[FarmingTaskPriority] = mapped_column(
+        SqlEnum(FarmingTaskPriority, name="farming_task_priority", values_callable=enum_values),
+        nullable=False,
+    )
+    status: Mapped[FarmingTaskStatus] = mapped_column(
+        SqlEnum(FarmingTaskStatus, name="farming_task_status", values_callable=enum_values),
+        nullable=False,
+        default=FarmingTaskStatus.PENDING,
+    )
+    source_supported: Mapped[bool] = mapped_column(default=False, nullable=False)
+    source_ids: Mapped[list[str]] = mapped_column(JSONB(), nullable=False, default=list)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    schedule: Mapped[FarmingSchedule] = relationship(back_populates="tasks")
+    user: Mapped[User] = relationship(back_populates="farming_tasks")
+    farm: Mapped[Farm] = relationship(back_populates="farming_tasks")
+    farmer_crop: Mapped[FarmerCrop | None] = relationship(back_populates="farming_tasks")
 
 
 class Conversation(TimestampMixin, Base):

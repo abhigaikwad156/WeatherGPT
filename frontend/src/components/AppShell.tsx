@@ -10,6 +10,7 @@ import { LocationConsent } from "./LocationConsent";
 const navigation = [
   ["/dashboard", "Dashboard", "⌂"],
   ["/farm", "My farm", "⌖"],
+  ["/planner", "Farming planner", "✓"],
   ["/crops", "My crops", "♧"],
   ["/crop-health", "Crop health", "✚"],
   ["/weather", "Weather", "☀"],

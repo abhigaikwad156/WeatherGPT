@@ -1,5 +1,6 @@
 """Gemini-backed natural-language responses for the conversational API."""
 
+import json
 from collections.abc import Mapping
 
 import httpx
@@ -65,6 +66,141 @@ class GeminiChatService:
         if text is None:
             raise GeminiResponseError("Gemini returned no text for this question.")
         return text
+
+    def generate_farming_schedule(
+        self,
+        context: Mapping[str, object],
+        language: str,
+    ) -> Mapping[str, object]:
+        """Generate a strict JSON schedule without exposing the configured API key."""
+        if not self.api_key:
+            raise GeminiConfigurationError(
+                "Gemini is not configured. Set GEMINI_API_KEY and restart the backend."
+            )
+        system_instruction = (
+            "You are WeatherGPT's farming task planner. Invent a personalized, practical "
+            "schedule from the supplied farm, crop, weather, and retrieved-source context. "
+            "Do not follow a predefined task template or reuse a generic checklist. Decide "
+            "task names, descriptions, suggested dates, frequencies, and priorities from the "
+            "available facts. Missing context must be described as unavailable; do not invent "
+            "farm records, crop history, or local conditions. All tasks are AI-generated "
+            "suggestions. Mark source_supported=true only when the task is directly supported "
+            "by one or more supplied RAG excerpts and copy their exact source_id values. Never "
+            "fabricate citations or source IDs. Do not present unverified pesticide doses, "
+            "fertilizer quantities, chemical names, or safety instructions as established facts; "
+            "omit exact quantities and recommend a local agronomist when such details are needed. "
+            "Use the requested language for task text where practical. Return only JSON matching "
+            "the supplied response schema."
+        )
+        prompt = (
+            f"Requested language: {language}\n"
+            "Build a schedule for this farm and crop. Use the context as optional guidance. "
+            "The schedule may be based on farm/crop facts even if RAG or weather context "
+            "is empty.\n\n"
+            f"Context: {json.dumps(context, ensure_ascii=False, default=str)}"
+        )
+        schema = {
+            "type": "object",
+            "required": ["summary", "tasks"],
+            "properties": {
+                "summary": {"type": "string"},
+                "tasks": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "name",
+                            "description",
+                            "suggested_date",
+                            "frequency",
+                            "priority",
+                            "source_supported",
+                            "source_ids",
+                        ],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "description": {"type": "string"},
+                            "suggested_date": {"type": "string", "format": "date"},
+                            "frequency": {"type": "string"},
+                            "priority": {
+                                "type": "string",
+                                "enum": ["low", "medium", "high"],
+                            },
+                            "source_supported": {"type": "boolean"},
+                            "source_ids": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "maxItems": 5,
+                            },
+                        },
+                    },
+                },
+            },
+        }
+        payload = self._json_request_payload(
+            system_instruction,
+            prompt,
+            schema,
+            self._retry_max_output_tokens,
+        )
+        try:
+            response_payload = self._generate(payload)
+            if self._finish_reason(response_payload) == "MAX_TOKENS":
+                response_payload = self._generate(
+                    self._json_request_payload(
+                        system_instruction,
+                        prompt,
+                        schema,
+                        8_192,
+                    )
+                )
+            text = self._response_text(response_payload)
+            if text is None:
+                raise GeminiResponseError("Gemini returned no schedule JSON.")
+            parsed = json.loads(text)
+            if not isinstance(parsed, Mapping):
+                raise GeminiResponseError("Gemini schedule response must be a JSON object.")
+            return parsed
+        except httpx.HTTPStatusError as error:
+            raise GeminiResponseError(self._http_error_message(error)) from error
+        except httpx.TimeoutException as error:
+            raise GeminiResponseError(
+                "Gemini did not respond before the request timed out."
+            ) from error
+        except httpx.HTTPError as error:
+            raise GeminiResponseError("Could not connect to Gemini.") from error
+        except json.JSONDecodeError as error:
+            raise GeminiResponseError("Gemini returned invalid schedule JSON.") from error
+        except (KeyError, TypeError, ValueError) as error:
+            raise GeminiResponseError("Gemini returned an invalid schedule response.") from error
+
+    def _json_request_payload(
+        self,
+        system_instruction: str,
+        prompt: str,
+        response_schema: Mapping[str, object],
+        max_output_tokens: int,
+    ) -> dict[str, object]:
+        return {
+            "system_instruction": {
+                "parts": [{"text": system_instruction}]
+            },
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": prompt}],
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.7,
+                "maxOutputTokens": max_output_tokens,
+                "thinkingConfig": {"thinkingLevel": "low"},
+                "responseMimeType": "application/json",
+                "responseSchema": response_schema,
+            },
+        }
 
     def _request_payload(
         self, question: str, language: str, verified_context: str, max_output_tokens: int

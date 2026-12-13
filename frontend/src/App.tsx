@@ -12,6 +12,7 @@ import { ChatPage } from "./pages/ChatPage";
 import { CropHealthPage } from "./pages/CropHealthPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { FarmPage } from "./pages/FarmPage";
+import { FarmingPlannerPage } from "./pages/FarmingPlannerPage";
 import { LocationProvider } from "./location/LocationContext";
 
 function RequireAuthentication() {
@@ -51,6 +52,7 @@ export function App() {
         <Route element={<LocationProvider><AppShell /></LocationProvider>}>
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/farm" element={<FarmPage />} />
+          <Route path="/planner" element={<FarmingPlannerPage />} />
           <Route path="/crops" element={<CropsPage />} />
           <Route path="/crop-health" element={<CropHealthPage />} />
           <Route path="/weather" element={<WeatherPage />} />

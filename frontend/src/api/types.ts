@@ -263,6 +263,50 @@ export interface FarmWeather {
   }>;
 }
 
+export type FarmingTaskPriority = "low" | "medium" | "high";
+export type FarmingTaskStatus = "pending" | "completed";
+
+export interface FarmingTask {
+  id: string;
+  scheduleId: string;
+  farmId: string;
+  farmerCropId: string | null;
+  name: string;
+  description: string;
+  suggestedDate: string;
+  frequency: string;
+  priority: FarmingTaskPriority;
+  status: FarmingTaskStatus;
+  sourceSupported: boolean;
+  sourceIds: string[];
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FarmingSchedule {
+  id: string;
+  farmId: string;
+  farmName: string;
+  farmerCropId: string | null;
+  cropName: string | null;
+  generationModel: string;
+  summary: string;
+  sourceDocuments: Array<{
+    source_id: string;
+    title: string;
+    publisher: string;
+    source_uri: string | null;
+  }>;
+  generatedAt: string;
+  tasks: FarmingTask[];
+}
+
+export interface FarmingTaskList {
+  schedule: FarmingSchedule | null;
+  tasks: FarmingTask[];
+}
+
 export interface ChatCard {
   type: "recommendation" | "weather" | "alert";
   recommendation?: RecommendationItem;

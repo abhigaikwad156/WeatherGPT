@@ -43,6 +43,7 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
       : body?.detail;
     throw new ApiError(body?.error?.message ?? detail ?? "The request could not be completed.", response.status);
   }
+  if (response.status === 204) return undefined as T;
   const body = await response.json() as T;
   if (!isCurrentSession(session)) throw new SessionChangedError();
   return body;
