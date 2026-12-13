@@ -64,7 +64,22 @@ function MapInteractions({
   }, [map, selected]);
 
   return selected ? (
-    <Marker position={[selected.latitude, selected.longitude]} icon={farmMarkerIcon} />
+    <Marker
+      position={[selected.latitude, selected.longitude]}
+      icon={farmMarkerIcon}
+      draggable
+      eventHandlers={{
+        dragend(event) {
+          const marker = event.target;
+          const position = marker.getLatLng();
+          onSelect({
+            latitude: position.lat,
+            longitude: position.lng,
+            location_name: null
+          });
+        }
+      }}
+    />
   ) : null;
 }
 
@@ -117,6 +132,7 @@ export function LocationMapPicker({
   );
   const [status, setStatus] = useState<string | null>(null);
   const [mapReady, setMapReady] = useState(false);
+  const [mapVisible, setMapVisible] = useState(false);
 
   async function searchPlaces(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -220,22 +236,34 @@ export function LocationMapPicker({
       {error && <p className="form-error" role="alert">{error}</p>}
       {status && <p className="location-picker-note" role="status">{status}</p>}
 
-      <MapContainer
-        className="farm-location-map"
-        center={selected ? [selected.latitude, selected.longitude] : MAHARASHTRA_CENTER}
-        zoom={selected ? 12 : MAHARASHTRA_ZOOM}
-        scrollWheelZoom={false}
-        aria-label="Map for selecting farm location"
-        whenReady={() => setMapReady(true)}
-      >
-        <TileLayer
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>'
-        />
-        <MapInteractions selected={selected} onSelect={setSelected} />
-      </MapContainer>
-      {!mapReady && <p className="location-picker-note" role="status">Loading map…</p>}
-      <p className="location-picker-note">Tap or click the map to place or move the marker.</p>
+      {!mapVisible ? (
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => setMapVisible(true)}
+        >
+          Pick on Map
+        </button>
+      ) : (
+        <>
+          <MapContainer
+            className="farm-location-map"
+            center={selected ? [selected.latitude, selected.longitude] : MAHARASHTRA_CENTER}
+            zoom={selected ? 12 : MAHARASHTRA_ZOOM}
+            scrollWheelZoom={false}
+            aria-label="Map for selecting farm location"
+            whenReady={() => setMapReady(true)}
+          >
+            <TileLayer
+              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>'
+            />
+            <MapInteractions selected={selected} onSelect={setSelected} />
+          </MapContainer>
+          {!mapReady && <p className="location-picker-note" role="status">Loading map…</p>}
+          <p className="location-picker-note">Tap or click the map to place or move the marker.</p>
+        </>
+      )}
 
       <LocationConsent onDetected={(location) => {
         const selection = locationFromGps(location);

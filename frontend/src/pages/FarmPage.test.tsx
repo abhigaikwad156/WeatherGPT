@@ -41,6 +41,15 @@ vi.mock("../components/LocationMapPicker", () => ({
 
 beforeEach(() => {
   vi.mocked(weatherGptApi.getFarms).mockResolvedValue([]);
+  vi.mocked(weatherGptApi.getFarmLocation).mockResolvedValue({
+    latitude: 18.5204,
+    longitude: 73.8567,
+    accuracy_meters: null,
+    location_name: "Pune, Maharashtra",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z"
+  });
+  vi.mocked(weatherGptApi.getFarmCrops).mockResolvedValue([]);
   vi.mocked(weatherGptApi.createFarm).mockResolvedValue({
     id: "farm-1",
     name: "My farm",
@@ -54,6 +63,14 @@ beforeEach(() => {
     irrigation_configuration: null,
     soil_moisture_percent: null,
     soil_moisture_measured_at: null
+  });
+  vi.mocked(weatherGptApi.updateFarmLocation).mockResolvedValue({
+    latitude: 18.5204,
+    longitude: 73.8567,
+    accuracy_meters: null,
+    location_name: "Pune, Maharashtra",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z"
   });
 });
 
@@ -88,4 +105,36 @@ test("saves only the confirmed map coordinates and resolved location name", asyn
     })
   );
   expect(weatherGptApi.getFarms).toHaveBeenCalledTimes(2);
+});
+
+test("updates an existing farm with the confirmed coordinates", async () => {
+  vi.mocked(weatherGptApi.getFarms).mockResolvedValue([
+    {
+      id: "farm-1",
+      name: "My farm",
+      latitude: 18.5204,
+      longitude: 73.8567,
+      area_hectares: 2,
+      soil_type: null,
+      region: null,
+      irrigation_type: null,
+      irrigation_layout: null,
+      irrigation_configuration: null,
+      soil_moisture_percent: null,
+      soil_moisture_measured_at: null
+    }
+  ]);
+  render(<FarmPage />);
+
+  await screen.findByText(/Pune, Maharashtra/);
+  fireEvent.click(await screen.findByRole("button", { name: "Edit farm location" }));
+  fireEvent.click(screen.getAllByRole("button", { name: "Select test farm location" })[0]);
+
+  await waitFor(() =>
+    expect(weatherGptApi.updateFarmLocation).toHaveBeenCalledWith("farm-1", {
+      latitude: 18.5204,
+      longitude: 73.8567,
+      location_name: "Pune, Maharashtra"
+    })
+  );
 });
