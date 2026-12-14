@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
 
 from app.api.dependencies import CurrentUser, DatabaseSession
@@ -20,7 +20,6 @@ from app.schemas.farming_tasks import (
     FarmingAgentApproval,
     FarmingAgentRequest,
     FarmingAgentResponse,
-    FarmingScheduleResponse,
     FarmingTaskListResponse,
     FarmingTaskResponse,
     FarmingTaskUpdate,
@@ -30,7 +29,6 @@ from app.services.farming_agent import FarmingAgentService
 from app.services.farming_tasks import (
     InvalidGeneratedScheduleError,
     _planner_context,
-    generate_farming_schedule,
     get_owned_farming_task,
     list_farming_tasks,
     replace_farming_schedule,
@@ -54,63 +52,6 @@ def read_farming_tasks(
     if farm is None:
         return FarmingTaskListResponse(schedule=None, tasks=[])
     return list_farming_tasks(session, user_id=user.id, farm_id=farm.id)
-
-
-@router.post("/generate", response_model=FarmingScheduleResponse)
-def generate_farming_task_schedule(
-    user: CurrentUser,
-    session: DatabaseSession,
-    farm_id: Annotated[UUID | None, Query()] = None,
-) -> FarmingScheduleResponse:
-    farm = _owned_farm(session, user.id, farm_id)
-    if farm is None:
-        raise HTTPException(status_code=404, detail="Farm not found")
-    crop = session.scalar(
-        select(FarmerCrop)
-        .options(joinedload(FarmerCrop.crop))
-        .where(
-            FarmerCrop.farm_id == farm.id,
-            FarmerCrop.farmer_id == user.id,
-            FarmerCrop.is_active.is_(True),
-        )
-        .order_by(FarmerCrop.created_at.desc())
-    )
-    settings = get_settings()
-    try:
-        schedule = generate_farming_schedule(
-            session,
-            user_id=user.id,
-            farm=farm,
-            crop=crop,
-            gemini=GeminiChatService(settings),
-            retrieval=_optional_retrieval(session, settings),
-            weather_service=_optional_weather(session, settings),
-            generation_model=settings.gemini_model,
-            language=user.preferred_language,
-        )
-        session.commit()
-        return schedule
-    except GeminiError as error:
-        session.rollback()
-        raise HTTPException(status_code=502, detail=str(error)) from error
-    except InvalidGeneratedScheduleError as error:
-        session.rollback()
-        raise HTTPException(
-            status_code=502,
-            detail="Gemini generated an invalid farming schedule.",
-        ) from error
-    except IntegrityError as error:
-        session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="A farming schedule is already being generated for this farm.",
-        ) from error
-    except SQLAlchemyError as error:
-        session.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail="The database is temporarily unavailable.",
-        ) from error
 
 
 @router.post("/agent", response_model=FarmingAgentResponse)

@@ -12,18 +12,11 @@ def test_gemini_response_uses_key_and_returns_generated_text() -> None:
         assert request.headers["x-goog-api-key"] == "test-key"
         assert request.url.path.endswith("/models/gemini-3.6-flash:generateContent")
         prompt = json.loads(request.content)
-        assert (
-            "use only information explicitly present"
-            in (prompt["system_instruction"]["parts"][0]["text"])
-        )
-        assert (
-            "Never add plausible but unstated practices"
-            in (prompt["system_instruction"]["parts"][0]["text"])
-        )
-        assert (
-            "do not state crop-specific stage durations"
-            in (prompt["system_instruction"]["parts"][0]["text"])
-        )
+        instruction = prompt["system_instruction"]["parts"][0]["text"]
+        assert "Use supplied excerpts for source-grounded claims" in instruction
+        assert "answer ordinary farming questions" in instruction
+        assert "Never invent local conditions" in instruction
+        assert "Do not state crop-specific stage durations" in instruction
         generation_config = json.loads(request.content)["generationConfig"]
         assert generation_config["maxOutputTokens"] == 2048
         assert generation_config["thinkingConfig"] == {"thinkingLevel": "low"}
@@ -215,7 +208,6 @@ def test_gemini_tool_agent_executes_multiple_tools_and_returns_final_json() -> N
         system_instruction="Use tools.",
         prompt="Plan.",
         tools=[{"function_declarations": []}],
-        response_schema={"type": "object"},
         tool_executor=execute,
     )
 

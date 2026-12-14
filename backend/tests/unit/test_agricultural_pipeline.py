@@ -37,10 +37,16 @@ from app.rag.retrieval import RetrievalService
 from app.rag.types import SourceMetadata
 from app.schemas.conversation import ConversationMessageRequest, WeatherMetadata
 from app.services import conversations as conversation_service
-from app.services.conversations import AgriculturalKnowledgeResult
+from app.services.conversations import AgriculturalKnowledgeResult, _is_agricultural_question
 
 FARM_ID = uuid4()
 USER_ID = uuid4()
+
+
+def test_weather_forecast_mentions_of_a_farm_stay_on_the_weather_path() -> None:
+    assert not _is_agricultural_question("What is the forecast for my farm tomorrow?")
+    assert not _is_agricultural_question("उद्या माझ्या शेतात पाऊस पडेल का?")
+    assert _is_agricultural_question("Should I irrigate my wheat tomorrow?")
 
 
 class FarmerTool:
@@ -359,7 +365,7 @@ def test_general_agriculture_question_without_farm_uses_rag_and_returns_citation
     assert response_metadata["knowledgeSources"][0]["source_id"] == "icar-sugarcane-stages"
 
 
-def test_general_agriculture_question_without_sources_returns_fallback_without_gemini(
+def test_general_agriculture_question_without_sources_still_uses_gemini(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class FakeSession:
@@ -381,9 +387,15 @@ def test_general_agriculture_question_without_sources_returns_fallback_without_g
         def answer(self, *_args: object, **_kwargs: object) -> None:
             raise ValueError("No owned farm is available")
 
-    class UnexpectedGemini:
+    class FakeGemini:
         def __init__(self, *_args: object, **_kwargs: object) -> None:
-            raise AssertionError("Gemini must not answer without retrieved sources")
+            pass
+
+        def respond(self, question: str, language: str, context: str) -> str:
+            assert question == "What are the stages of sugarcane?"
+            assert language == "en"
+            assert "No verified agricultural source excerpts" in context
+            return "General information: sugarcane growth stages vary by variety and conditions."
 
     monkeypatch.setattr(conversation_service, "AgriculturalChatPipeline", NoFarmPipeline)
     monkeypatch.setattr(
@@ -391,7 +403,7 @@ def test_general_agriculture_question_without_sources_returns_fallback_without_g
         "_retrieval_service",
         lambda _session: RetrievalService(InMemoryChunkRepository(), HashEmbeddingProvider()),
     )
-    monkeypatch.setattr(conversation_service, "GeminiChatService", UnexpectedGemini)
+    monkeypatch.setattr(conversation_service, "GeminiChatService", FakeGemini)
     monkeypatch.setattr(conversation_service.WeatherTool, "run", lambda *_args: None)
 
     _conversation, message, _intent, result = conversation_service.handle_message(
@@ -400,10 +412,7 @@ def test_general_agriculture_question_without_sources_returns_fallback_without_g
         ConversationMessageRequest(content="What are the stages of sugarcane?", language="en"),
     )
 
-    assert message.content == (
-        "I couldn't find a relevant verified agricultural source for this question, "
-        "so I can't provide a source-grounded answer."
-    )
+    assert "General information:" in message.content
     assert result.citations == []
 
 

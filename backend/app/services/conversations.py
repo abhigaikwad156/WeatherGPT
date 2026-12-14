@@ -1,10 +1,14 @@
 """Conversational orchestration service."""
 
 import json
+import logging
+import re
+import unicodedata
 from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.agriculture.engine import AgriculturalDecisionEngine
@@ -27,6 +31,8 @@ from app.rag.postgres import PgVectorChunkRepository
 from app.rag.retrieval import RetrievalService
 from app.schemas.conversation import ConversationMessageRequest
 from app.services.recommendations import persist_irrigation_recommendation
+
+logger = logging.getLogger(__name__)
 
 
 class ConversationNotFoundError(Exception):
@@ -73,8 +79,13 @@ def handle_message(
     agricultural_result = None
     knowledge_result = None
     retrieval_service = None
-    agricultural_question = _is_agricultural_question(
-        request.content
+    explicit_farming_action = any(
+        term in request.content.casefold()
+        for term in ("irrigat", "water", "spray", "pesticide", "fertil", "sow", "plant")
+    )
+    agricultural_question = (
+        _is_agricultural_question(request.content)
+        and (intent == WeatherIntent.UNKNOWN or explicit_farming_action)
     ) or (
         intent == WeatherIntent.UNKNOWN
         and not _is_clearly_general_question(request.content)
@@ -82,32 +93,51 @@ def handle_message(
     if agricultural_question:
         try:
             retrieval_service = _retrieval_service(session)
-            agricultural_result = AgriculturalChatPipeline(
-                DatabaseFarmerContextTool(session),
-                DatabaseWeatherContextTool(session),
-                AgriculturalDecisionEngine(_load_thresholds()),
-                retrieval_service,
-            ).answer(
-                user_id,
-                request.content,
-                language=request.language,
-                farm_id=request.farm_id or conversation.farm_id,
+        except (SQLAlchemyError, RuntimeError, ValueError) as error:
+            logger.warning(
+                "Agricultural retrieval setup failed; continuing without source retrieval (%s)",
+                type(error).__name__,
             )
-            if agricultural_result.decision.decision_type == DecisionType.IRRIGATION:
-                persist_irrigation_recommendation(
-                    session,
+        if retrieval_service is not None:
+            try:
+                agricultural_result = AgriculturalChatPipeline(
+                    DatabaseFarmerContextTool(session),
+                    DatabaseWeatherContextTool(session),
+                    AgriculturalDecisionEngine(_load_thresholds()),
+                    retrieval_service,
+                ).answer(
                     user_id,
-                    agricultural_result.farmer.farm_id,
-                    agricultural_result.farmer.farmer_crop_id,
-                    agricultural_result.decision,
-                    generated_at=agricultural_result.generated_at,
+                    request.content,
+                    language=request.language,
+                    farm_id=request.farm_id or conversation.farm_id,
                 )
-        except ValueError:
-            agricultural_result = None
+                if agricultural_result.decision.decision_type == DecisionType.IRRIGATION:
+                    persist_irrigation_recommendation(
+                        session,
+                        user_id,
+                        agricultural_result.farmer.farm_id,
+                        agricultural_result.farmer.farmer_crop_id,
+                        agricultural_result.decision,
+                        generated_at=agricultural_result.generated_at,
+                    )
+            except ValueError:
+                agricultural_result = None
+            except (SQLAlchemyError, RuntimeError) as error:
+                logger.warning(
+                    "Agricultural decision context failed; continuing with available context (%s)",
+                    type(error).__name__,
+                )
+                agricultural_result = None
     if agricultural_question and agricultural_result is None:
-        if retrieval_service is None:
-            retrieval_service = _retrieval_service(session)
-        retrieved = retrieval_service.retrieve(request.content)
+        retrieved = []
+        if retrieval_service is not None:
+            try:
+                retrieved = retrieval_service.retrieve(request.content)
+            except (SQLAlchemyError, RuntimeError, ValueError) as error:
+                logger.warning(
+                    "Agricultural source retrieval failed; answering with available context (%s)",
+                    type(error).__name__,
+                )
         sources = RetrievalService.source_documents(retrieved)
         knowledge_result = AgriculturalKnowledgeResult(
             citations=sources
@@ -131,10 +161,6 @@ def handle_message(
         and agricultural_result.decision.decision_type == DecisionType.IRRIGATION
     ):
         explanation = agricultural_result.explanation
-    elif agricultural_result is not None and not agricultural_result.retrieved:
-        explanation = agricultural_result.explanation
-    elif knowledge_result is not None and not knowledge_result.citations:
-        explanation = _no_verified_source_fallback(request.language)
     else:
         explanation = GeminiChatService(get_settings()).respond(
             request.content, request.language, fallback_explanation
@@ -157,25 +183,20 @@ def handle_message(
 def _is_agricultural_question(content: str) -> bool:
     normalized = content.casefold()
     return any(
-        term in normalized
+        _contains_agricultural_term(normalized, term)
         for term in (
             "irrigat",
-            "water",
             "spray",
             "pesticide",
             "fertil",
             "disease",
             "pest",
-            "farm",
-            "field",
             "crop",
             "soil",
             "sugarcane",
             "sugar cane",
             "wheat",
             "leaf spot",
-            "rainfall",
-            "heavy rain",
             "कृषि",
             "गन्ना",
             "ऊस",
@@ -185,10 +206,24 @@ def _is_agricultural_question(content: str) -> bool:
             "खत",
             "रोग",
             "कीड",
-            "पाऊस",
             "सिंचन",
         )
     )
+
+
+def _contains_agricultural_term(content: str, term: str) -> bool:
+    if term.isascii():
+        return term in content
+    for match in re.finditer(re.escape(term), content):
+        before = content[match.start() - 1] if match.start() else ""
+        after = content[match.end()] if match.end() < len(content) else ""
+        if not _is_unicode_word_character(before) and not _is_unicode_word_character(after):
+            return True
+    return False
+
+
+def _is_unicode_word_character(character: str) -> bool:
+    return bool(character) and unicodedata.category(character)[0] in {"L", "M", "N"}
 
 
 def _is_clearly_general_question(content: str) -> bool:
@@ -252,23 +287,6 @@ def _agricultural_help() -> str:
     return (
         "I can help with irrigation, spraying, sowing, and weather risk. "
         "Try a specific question such as 'Should I irrigate today?' or 'Is it safe to spray?'"
-    )
-
-
-def _no_verified_source_fallback(language: str) -> str:
-    language_code = language.split("-", maxsplit=1)[0].casefold()
-    if language_code == "mr":
-        return (
-            "या प्रश्नासाठी संबंधित सत्यापित कृषी स्रोत सापडला नाही, त्यामुळे मी स्रोताधारित उत्तर देऊ शकत नाही."
-        )
-    if language_code == "hi":
-        return (
-            "इस प्रश्न के लिए कोई संबंधित सत्यापित कृषि स्रोत नहीं मिला, "
-            "इसलिए मैं स्रोत-आधारित उत्तर नहीं दे सकता।"
-        )
-    return (
-        "I couldn't find a relevant verified agricultural source for this question, "
-        "so I can't provide a source-grounded answer."
     )
 
 

@@ -20,6 +20,8 @@ class WeatherExplanationService:
             return f"The latest verified reading for {result.farm_name} is {temperature}°C."
         if result.intent == "FORECAST":
             count = len(result.forecast or [])
+            if count == 0:
+                return f"I do not have a verified forecast for {result.farm_name} yet."
             return (
                 f"I found a verified forecast for {count} upcoming day(s) near {result.farm_name}."
             )

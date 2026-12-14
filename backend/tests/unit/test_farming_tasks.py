@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_current_user, get_db_session
 from app.api.v1.routes import farming_tasks as route
-from app.conversation.gemini import GeminiConfigurationError
 from app.domain.models import (
     Crop,
     Farm,
@@ -18,8 +17,6 @@ from app.domain.models import (
 )
 from app.main import create_app
 from app.schemas.farming_tasks import (
-    FarmingScheduleResponse,
-    FarmingTaskResponse,
     GeneratedFarmingSchedule,
 )
 from app.services.farming_tasks import (
@@ -184,39 +181,6 @@ def test_replace_schedule_updates_existing_schedule_without_duplicates() -> None
     assert session.flushed == 1
 
 
-def _schedule_response(farm: Farm) -> FarmingScheduleResponse:
-    now = datetime(2026, 12, 13, tzinfo=UTC)
-    task = FarmingTaskResponse(
-        id=uuid4(),
-        schedule_id=uuid4(),
-        farm_id=farm.id,
-        farmer_crop_id=None,
-        name="Inspect the field",
-        description="Check the crop and soil before choosing the next field activity.",
-        suggested_date=date(2026, 12, 15),
-        frequency="once",
-        priority="medium",
-        status="pending",
-        source_supported=False,
-        source_ids=[],
-        completed_at=None,
-        created_at=now,
-        updated_at=now,
-    )
-    return FarmingScheduleResponse(
-        id=uuid4(),
-        farm_id=farm.id,
-        farm_name=farm.name,
-        farmer_crop_id=None,
-        crop_name=None,
-        generation_model="gemini-test",
-        summary="A personalized schedule.",
-        source_documents=[],
-        generated_at=now,
-        tasks=[task],
-    )
-
-
 def _route_client(monkeypatch, farm: Farm):
     class Session:
         def __init__(self) -> None:
@@ -249,38 +213,3 @@ def _route_client(monkeypatch, farm: Farm):
         is_active=True,
     )
     return TestClient(app), session
-
-
-def test_generate_farming_schedule_api_returns_validated_response(monkeypatch) -> None:
-    owner_id = uuid4()
-    farm = _farm(owner_id)
-    client, session = _route_client(monkeypatch, farm)
-    monkeypatch.setattr(
-        route,
-        "generate_farming_schedule",
-        lambda *_args, **_kwargs: _schedule_response(farm),
-    )
-
-    response = client.post(f"/api/v1/farming-tasks/generate?farm_id={farm.id}")
-
-    assert response.status_code == 200
-    assert response.json()["farmId"] == str(farm.id)
-    assert response.json()["tasks"][0]["sourceSupported"] is False
-    assert session.committed
-
-
-def test_generate_farming_schedule_api_surfaces_gemini_error(monkeypatch) -> None:
-    owner_id = uuid4()
-    farm = _farm(owner_id)
-    client, session = _route_client(monkeypatch, farm)
-
-    def fail(*_args, **_kwargs):
-        raise GeminiConfigurationError("Gemini is not configured.")
-
-    monkeypatch.setattr(route, "generate_farming_schedule", fail)
-
-    response = client.post(f"/api/v1/farming-tasks/generate?farm_id={farm.id}")
-
-    assert response.status_code == 502
-    assert response.json()["error"]["message"] == "Gemini is not configured."
-    assert session.rolled_back

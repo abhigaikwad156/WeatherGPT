@@ -7,15 +7,18 @@ embedding model. This adapter is intentionally separate from the in-memory test 
 import json
 from collections.abc import Iterable
 
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
 
 from app.rag.repository import ChunkRepository, lexical_query_tokens
 from app.rag.types import DocumentChunk, RetrievalFilter, RetrievedChunk, SourceMetadata
 
 
 class PgVectorChunkRepository(ChunkRepository):
-    def __init__(self, engine: Engine) -> None:
-        self.engine = engine
+    def __init__(self, engine: Engine | Connection) -> None:
+        # SQLAlchemy sessions bound to a transactional connection are common in
+        # tests and nested request scopes. The repository opens its own short-lived
+        # read/write connections, so normalize those bindings to their parent engine.
+        self.engine = engine.engine if isinstance(engine, Connection) else engine
 
     def add_many(self, chunks: Iterable[DocumentChunk]) -> None:
         rows = [

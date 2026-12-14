@@ -16,7 +16,6 @@ export function FarmingPlannerPage() {
   const [schedule, setSchedule] = useState<FarmingSchedule | null>(null);
   const [tasks, setTasks] = useState<FarmingTask[]>([]);
   const [loading, setLoading] = useState(true);
-  const [generating, setGenerating] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -72,23 +71,6 @@ export function FarmingPlannerPage() {
     setSchedule(null);
     setTasks([]);
     await loadTasks(nextFarmId);
-  }
-
-  async function generateSchedule() {
-    if (!farmId || generating) return;
-    setGenerating(true);
-    setActionError(null);
-    try {
-      const generated = await weatherGptApi.generateFarmingTasks(farmId);
-      setSchedule(generated);
-      setTasks(generated.tasks);
-    } catch (caught) {
-      setActionError(
-        caught instanceof Error ? caught.message : "Unable to generate a farming schedule."
-      );
-    } finally {
-      setGenerating(false);
-    }
   }
 
   async function runAgent() {
@@ -194,51 +176,37 @@ export function FarmingPlannerPage() {
       )}
       {!loading && !error && farms.length > 0 && (
         <>
+          <div className="planner-farm-picker">
+            <label htmlFor="planner-farm">Selected farm</label>
+            <select id="planner-farm" value={farmId} onChange={(event) => void changeFarm(event.target.value)}>
+              {farms.map((farm) => <option key={farm.id} value={farm.id}>{farm.name}</option>)}
+            </select>
+          </div>
           <Card className="planner-controls">
-            <div className="form-row">
-              <label>
-                Farm
-                <select value={farmId} onChange={(event) => void changeFarm(event.target.value)}>
-                  {farms.map((farm) => <option key={farm.id} value={farm.id}>{farm.name}</option>)}
-                </select>
-              </label>
-              <div>
-                <p className="eyebrow">AI schedule</p>
-                <button
-                  type="button"
-                  className="primary-button"
-                  onClick={() => void generateSchedule()}
-                  disabled={generating}
-                >
-                  {generating ? "Generating…" : schedule ? "Regenerate schedule" : "Generate schedule"}
-                </button>
-              </div>
-            </div>
-            <p className="planner-disclaimer">
-              AI-generated suggestions are not verified agricultural recommendations. Exact
-              pesticide doses, fertilizer quantities, and safety instructions require local
-              agronomist review.
-            </p>
             <div className="planner-agent">
               <div className="card-heading">
                 <div>
-                  <p className="eyebrow">Tool-using Gemini agent</p>
-                  <h2>Plan with farm context</h2>
+                  <p className="eyebrow">Your intelligent farm companion</p>
+                  <h2>AI Farming Assistant</h2>
+                  <p className="planner-intro">Get a practical, personalized plan shaped around your farm, crop, and local conditions.</p>
                 </div>
                 {agent && <small>{agent.status === "awaiting_approval" ? "Awaiting approval" : "Saved"}</small>}
               </div>
-              <label>
+              <label className="planner-request-label" htmlFor="farmer-request">
                 Farmer request
                 <textarea
+                  id="farmer-request"
                   value={agentRequest}
                   onChange={(event) => setAgentRequest(event.target.value)}
                   minLength={3}
                   maxLength={2000}
+                  rows={4}
+                  placeholder="Tell us what you need help planning…"
                 />
               </label>
               <div className="location-actions">
-                <button type="button" className="primary-button" onClick={() => void runAgent()} disabled={agentBusy}>
-                  {agentBusy ? "Agent is working…" : "Ask agent to plan"}
+                <button type="button" className="primary-button planner-submit" onClick={() => void runAgent()} disabled={agentBusy || !agentRequest.trim()}>
+                  {agentBusy ? "Planning your schedule…" : "Ask Agent to Plan"}
                 </button>
                 {agent?.status === "awaiting_approval" && (
                   <button type="button" className="secondary-button" onClick={() => void approveAgent()} disabled={agentBusy}>
@@ -272,14 +240,27 @@ export function FarmingPlannerPage() {
                 </div>
               )}
             </div>
+            <p className="planner-disclaimer">
+              AI-generated suggestions are not verified agricultural recommendations. Exact
+              pesticide doses, fertilizer quantities, and safety instructions require local
+              agronomist review.
+            </p>
             {actionError && <p className="form-error" role="alert">{actionError}</p>}
           </Card>
 
-          {schedule && (
+          <section className="planner-schedule-section" aria-labelledby="planner-schedule-title">
+          <div className="planner-section-heading">
+            <div>
+              <p className="eyebrow">Your personalized plan</p>
+              <h2 id="planner-schedule-title">Generated Farming Schedule</h2>
+            </div>
+            {schedule && <span className="planner-schedule-date">Updated {new Date(schedule.generatedAt).toLocaleDateString()}</span>}
+          </div>
+          {schedule ? (
             <Card className="planner-summary">
               <div className="card-heading">
                 <div>
-                  <p className="eyebrow">{schedule.cropName ?? "Farm-wide"} · Gemini schedule</p>
+                  <p className="eyebrow">{schedule.cropName ?? "Farm-wide"} · Farming plan</p>
                   <h2>{schedule.summary}</h2>
                 </div>
                 <small>Generated {new Date(schedule.generatedAt).toLocaleString()}</small>
@@ -302,19 +283,20 @@ export function FarmingPlannerPage() {
                 </div>
               )}
             </Card>
-          )}
+          ) : <Card><EmptyState title="Your schedule will appear here" description="Describe what you would like to plan, then ask the AI Farming Assistant to create your schedule." /></Card>}
+          </section>
 
-          <Card>
+          <Card className="planner-tasks-section">
             <div className="card-heading">
               <div>
                 <p className="eyebrow">Upcoming</p>
-                <h2>Your farming tasks</h2>
+                <h2>Upcoming tasks</h2>
               </div>
             </div>
             {pendingTasks.length === 0 ? (
               <EmptyState
                 title="No upcoming tasks"
-                description="Generate a schedule to create personalized farming tasks."
+                description="Ask the AI Farming Assistant to create personalized farming tasks."
               />
             ) : (
               <div className="stack">

@@ -75,10 +75,6 @@ export const weatherGptApi = {
   getFarmCrops: (farmId: string) => request<Crop[]>(`/farms/${farmId}/crops`),
   getFarmingTasks: (farmId: string) =>
     request<FarmingTaskList>(`/farming-tasks?farm_id=${encodeURIComponent(farmId)}`),
-  generateFarmingTasks: (farmId: string) =>
-    request<FarmingSchedule>(`/farming-tasks/generate?farm_id=${encodeURIComponent(farmId)}`, {
-      method: "POST"
-    }),
   runFarmingAgent: (farmId: string, farmerRequest: string) =>
     request<FarmingAgentResponse>("/farming-tasks/agent", {
       method: "POST",

@@ -352,15 +352,21 @@ class FarmingAgentService:
             "and must use tool results as facts. RAG excerpts are supplied by the backend "
             "and are not tools. Never invent pesticide doses, fertilizer quantities, "
             "irrigation thresholds, disease treatments, or missing farm facts. Create a "
-            "proposal only; never mutate tasks during planning. Every task must include "
+            "proposal only; never mutate tasks during planning. Write every user-facing "
+            "field (summary, task name, description, and reason) in English, regardless "
+            "of the user's preferred language or request language. Every task must include "
             "a reason, and source_supported/source_ids must match the supplied RAG "
             "excerpts exactly. Return only JSON."
         )
+        today = datetime.now(UTC).date()
         prompt = (
-            f"Requested language: {language}\nFarmer request: {request}\n"
+            "Requested language: English (always respond in English).\n"
+            f"Today's date (UTC): {today.isoformat()}. Every suggested_date must be on or "
+            f"after this date and within 365 days.\nFarmer request: {request}\n"
             f"Selected farm ID: {farm.id}\n"
             f"Backend RAG context: {json.dumps(rag_context.get('rag', {}), default=str)}\n"
-            f"Retrieved source documents: {json.dumps(source_documents, default=str)}"
+            f"Retrieved source documents: {json.dumps(source_documents, default=str)}\n"
+            f"The final JSON object must match this schema: {json.dumps(AGENT_RESPONSE_SCHEMA)}"
         )
         tools = FarmingAgentTools(
             session, user_id=user_id, farm=farm, weather_service=weather_service
@@ -369,7 +375,6 @@ class FarmingAgentService:
             system_instruction=system_instruction,
             prompt=prompt,
             tools=TOOL_DECLARATIONS,
-            response_schema=AGENT_RESPONSE_SCHEMA,
             tool_executor=tools.execute,
             max_iterations=MAX_AGENT_ITERATIONS,
         )

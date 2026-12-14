@@ -1,4 +1,4 @@
-"""Gemini-powered farming schedule generation and task persistence."""
+"""Farming task validation, persistence, and retrieval."""
 
 import re
 from datetime import UTC, date, datetime, timedelta
@@ -8,7 +8,6 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
-from app.conversation.gemini import GeminiChatService
 from app.domain.models import (
     Farm,
     FarmerCrop,
@@ -77,51 +76,6 @@ def validate_generated_schedule(
                 "Gemini included an unsupported quantity or citation in a task."
             )
     return schedule
-
-
-def generate_farming_schedule(
-    session: Session,
-    *,
-    user_id: UUID,
-    farm: Farm,
-    crop: FarmerCrop | None,
-    gemini: GeminiChatService,
-    retrieval: RetrievalService | None,
-    weather_service: WeatherService | None,
-    generation_model: str,
-    language: str,
-    now: datetime | None = None,
-) -> FarmingScheduleResponse:
-    """Generate, validate, and atomically replace one farm's active schedule."""
-    current_time = now or datetime.now(UTC)
-    context, source_documents = _planner_context(
-        farm,
-        crop,
-        retrieval=retrieval,
-        weather_service=weather_service,
-    )
-    available_source_ids = {
-        str(document["source_id"])
-        for document in source_documents
-        if document.get("source_id")
-    }
-    generated = gemini.generate_farming_schedule(context, language)
-    schedule_output = validate_generated_schedule(
-        generated,
-        available_source_ids=available_source_ids,
-        today=current_time.date(),
-    )
-    return replace_farming_schedule(
-        session,
-        user_id=user_id,
-        farm=farm,
-        crop=crop,
-        output=schedule_output,
-        source_documents=source_documents,
-        context_summary=context,
-        generation_model=generation_model,
-        generated_at=current_time,
-    )
 
 
 def replace_farming_schedule(
@@ -271,6 +225,7 @@ def _planner_context(
     retrieval: RetrievalService | None,
     weather_service: WeatherService | None,
 ) -> tuple[dict[str, object], list[dict[str, object]]]:
+    """Build farm context shared by agent planning and approval persistence."""
     context: dict[str, object] = {
         "farm": {
             "name": farm.name,
@@ -300,11 +255,9 @@ def _planner_context(
         "weather": None,
         "rag": {"available": False, "excerpts": []},
     }
-
     if weather_service is not None:
         try:
-            weather = weather_service.get_weather(farm)
-            context["weather"] = _weather_context(weather)
+            context["weather"] = _weather_context(weather_service.get_weather(farm))
         except (WeatherProviderError, SQLAlchemyError, RuntimeError):
             context["weather"] = {"available": False, "message": "Weather context unavailable."}
 
@@ -360,13 +313,7 @@ def _retrieval_query(farm: Farm, crop: FarmerCrop | None) -> str:
         farm.irrigation_type or "irrigation",
     ]
     if crop:
-        parts.extend(
-            [
-                crop.crop.name,
-                crop.variety or "",
-                crop.growth_stage or "",
-            ]
-        )
+        parts.extend([crop.crop.name, crop.variety or "", crop.growth_stage or ""])
     return " ".join(part for part in parts if part)
 
 

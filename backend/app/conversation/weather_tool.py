@@ -1,5 +1,6 @@
 """Verified weather data access used by conversational orchestration."""
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -10,7 +11,10 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.domain.models import Farm, WeatherAlert, WeatherForecast, WeatherObservation
 from app.weather.factory import build_provider
+from app.weather.providers import WeatherProviderError
 from app.weather.service import WeatherService
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -44,7 +48,13 @@ class WeatherTool:
         if farm is None:
             return None
         if intent in {"CURRENT_WEATHER", "FORECAST", "RAINFALL"}:
-            self._ensure_weather_data(farm)
+            try:
+                self._ensure_weather_data(farm, intent)
+            except WeatherProviderError as error:
+                logger.warning(
+                    "Weather provider unavailable; returning stored readings only (%s)",
+                    type(error).__name__,
+                )
         if intent == "CURRENT_WEATHER":
             return self.current_weather(farm)
         if intent == "FORECAST":
@@ -55,7 +65,7 @@ class WeatherTool:
             return self.alerts(farm)
         return WeatherResult(intent, farm.id, farm.name)
 
-    def _ensure_weather_data(self, farm: Farm) -> None:
+    def _ensure_weather_data(self, farm: Farm, intent: str) -> None:
         """Fetch a fresh provider result when this farm has not been hydrated yet."""
         has_observation = self.session.scalar(
             select(WeatherObservation.id)
@@ -67,7 +77,9 @@ class WeatherTool:
             .where(WeatherForecast.farm_id == farm.id)
             .limit(1)
         )
-        if has_observation is not None or has_forecast is not None:
+        if intent in {"CURRENT_WEATHER", "RAINFALL"} and has_observation is not None:
+            return
+        if intent == "FORECAST" and has_forecast is not None:
             return
         WeatherService(
             self.session,

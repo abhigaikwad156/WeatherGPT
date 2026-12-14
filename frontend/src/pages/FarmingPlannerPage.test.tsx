@@ -9,7 +9,6 @@ vi.mock("../api/weatherGpt", () => ({
   weatherGptApi: {
     getFarms: vi.fn(),
     getFarmingTasks: vi.fn(),
-    generateFarmingTasks: vi.fn(),
     updateFarmingTask: vi.fn(),
     deleteFarmingTask: vi.fn()
   }
@@ -68,7 +67,6 @@ beforeEach(() => {
     schedule: null,
     tasks: []
   });
-  vi.mocked(weatherGptApi.generateFarmingTasks).mockResolvedValue(schedule);
   vi.mocked(weatherGptApi.updateFarmingTask).mockResolvedValue(task);
   vi.mocked(weatherGptApi.deleteFarmingTask).mockResolvedValue(undefined);
 });
@@ -76,7 +74,7 @@ beforeEach(() => {
 test("generates a schedule and completes an AI task", async () => {
   render(<FarmingPlannerPage />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Generate schedule" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ask Agent to Plan" }));
 
   expect(await screen.findByText("Inspect the field")).toBeInTheDocument();
   expect(screen.getByText("AI-generated suggestion")).toBeInTheDocument();
