@@ -4,7 +4,8 @@ from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+import httpx
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
@@ -59,18 +60,27 @@ def run_farming_agent(
     request: FarmingAgentRequest,
     user: CurrentUser,
     session: DatabaseSession,
+    app_request: Request,
 ) -> FarmingAgentResponse:
     farm = _owned_farm(session, user.id, request.farm_id)
     if farm is None:
         raise HTTPException(status_code=404, detail="Farm not found")
     settings = get_settings()
     try:
-        result = FarmingAgentService(GeminiChatService(settings)).plan(
+        result = FarmingAgentService(
+            GeminiChatService(
+                settings,
+                app_request.app.state.gemini_http_client,
+                retry_quota_errors=False,
+            )
+        ).plan(
             session,
             user_id=user.id,
             farm=farm,
             request=request.request,
-            retrieval=_optional_retrieval(session, settings),
+            retrieval=_optional_retrieval(
+                session, settings, app_request.app.state.embedding_http_client
+            ),
             weather_service=_optional_weather(session, settings),
             language=user.preferred_language,
         )
@@ -94,6 +104,7 @@ def approve_farming_agent_plan(
     approval: FarmingAgentApproval,
     user: CurrentUser,
     session: DatabaseSession,
+    app_request: Request,
 ) -> FarmingAgentResponse:
     farm = _owned_farm(session, user.id, approval.farm_id)
     if farm is None:
@@ -110,7 +121,9 @@ def approve_farming_agent_plan(
         .order_by(FarmerCrop.created_at.desc())
     )
     try:
-        retrieval = _optional_retrieval(session, settings)
+        retrieval = _optional_retrieval(
+            session, settings, app_request.app.state.embedding_http_client
+        )
         context, source_documents = _planner_context(
             farm,
             crop,
@@ -229,10 +242,12 @@ def _owned_farm(
     )
 
 
-def _optional_retrieval(session, settings) -> RetrievalService | None:
+def _optional_retrieval(
+    session, settings, client: httpx.Client | None = None
+) -> RetrievalService | None:
     try:
         repository = PgVectorChunkRepository(session.get_bind())
-        embeddings = create_embedding_provider(settings)
+        embeddings = create_embedding_provider(settings, client=client)
         return RetrievalService(repository, embeddings, settings.rag_minimum_score)
     except (SQLAlchemyError, RuntimeError, ValueError):
         return None

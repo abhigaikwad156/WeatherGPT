@@ -38,8 +38,6 @@ from app.weather.service import WeatherService
 
 logger = logging.getLogger(__name__)
 
-MAX_AGENT_ITERATIONS = 8
-
 TOOL_DECLARATIONS: list[dict[str, object]] = [
     {
         "function_declarations": [
@@ -344,12 +342,16 @@ class FarmingAgentService:
             session, user_id=user_id, farm=farm, weather_service=weather_service
         )._active_crop()
         rag_context, source_documents = _planner_context(
-            farm, crop, retrieval=retrieval, weather_service=None
+            farm, crop, retrieval=retrieval, weather_service=weather_service
         )
+        tools = FarmingAgentTools(
+            session, user_id=user_id, farm=farm, weather_service=weather_service
+        )
+        existing_tasks = tools.get_existing_tasks({})
         system_instruction = (
-            "You are WeatherGPT's farming planning agent. Use function calls to inspect "
-            "the selected farm, weather, and existing tasks. You may call multiple tools "
-            "and must use tool results as facts. RAG excerpts are supplied by the backend "
+            "You are WeatherGPT's farming planning agent. Use the supplied farm, crop, "
+            "weather, existing-task, and RAG context as facts. Do not request tools or "
+            "repeat context retrieval. RAG excerpts are supplied by the backend "
             "and are not tools. Never invent pesticide doses, fertilizer quantities, "
             "irrigation thresholds, disease treatments, or missing farm facts. Create a "
             "proposal only; never mutate tasks during planning. Write every user-facing "
@@ -364,19 +366,16 @@ class FarmingAgentService:
             f"Today's date (UTC): {today.isoformat()}. Every suggested_date must be on or "
             f"after this date and within 365 days.\nFarmer request: {request}\n"
             f"Selected farm ID: {farm.id}\n"
-            f"Backend RAG context: {json.dumps(rag_context.get('rag', {}), default=str)}\n"
-            f"Retrieved source documents: {json.dumps(source_documents, default=str)}\n"
-            f"The final JSON object must match this schema: {json.dumps(AGENT_RESPONSE_SCHEMA)}"
+            "Verified planning context (including RAG source IDs and excerpts): "
+            f"{json.dumps(rag_context, default=str, separators=(',', ':'))}\n"
+            "Existing farming tasks: "
+            f"{json.dumps(existing_tasks, default=str, separators=(',', ':'))}\n"
+            "Return the proposal using the supplied JSON response schema."
         )
-        tools = FarmingAgentTools(
-            session, user_id=user_id, farm=farm, weather_service=weather_service
-        )
-        output, events, iterations = self.gemini.run_tool_agent(
+        output = self.gemini.generate_json(
             system_instruction=system_instruction,
             prompt=prompt,
-            tools=TOOL_DECLARATIONS,
-            tool_executor=tools.execute,
-            max_iterations=MAX_AGENT_ITERATIONS,
+            response_schema=AGENT_RESPONSE_SCHEMA,
         )
         try:
             proposal_summary = output.get(
@@ -424,6 +423,12 @@ class FarmingAgentService:
             status="awaiting_approval",
             summary=proposal.summary,
             tasks=proposal.tasks,
-            events=events,
-            iterations=iterations,
+            events=[
+                {
+                    "type": "status",
+                    "name": "planning_context",
+                    "detail": "Farm, weather, RAG, and existing tasks were supplied to Gemini.",
+                }
+            ],
+            iterations=1,
         )

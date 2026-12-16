@@ -1,6 +1,6 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
@@ -206,6 +206,67 @@ def test_weather_service_uses_stale_cache_when_provider_fails(monkeypatch) -> No
     )
 
     assert service.get_weather(farm, refresh=True) == stale_weather
+
+
+def test_weather_persistence_reuses_forecast_rows_for_farm_date_provider() -> None:
+    now = datetime.now(UTC)
+    farm_id = uuid4()
+    weather = NormalizedWeather(
+        farm_id=farm_id,
+        provider="openweather",
+        fetched_at=now,
+        current=None,
+        hourly=(),
+        daily=(DailyWeather(now + timedelta(days=1), 21, 30, 1, None, "cloudy"),),
+        severe=(),
+    )
+    forecast_date = weather.daily[0].forecast_for
+    first = SimpleNamespace(
+        farm_id=farm_id,
+        forecast_for=forecast_date,
+        issued_at=weather.fetched_at - timedelta(hours=1),
+        provider=weather.provider,
+    )
+    duplicate = SimpleNamespace(
+        farm_id=farm_id,
+        forecast_for=forecast_date,
+        issued_at=weather.fetched_at - timedelta(minutes=30),
+        provider=weather.provider,
+    )
+
+    class Rows:
+        def all(self):
+            return [first, duplicate]
+
+    class Session:
+        deleted = []
+        added = []
+
+        def scalar(self, _statement):
+            return None
+
+        def scalars(self, _statement):
+            if "forecast_for <" in str(_statement):
+                return type("ExpiredRows", (), {"all": lambda _self: []})()
+            return Rows()
+
+        def delete(self, record):
+            self.deleted.append(record)
+
+        def add(self, record):
+            self.added.append(record)
+
+        def flush(self):
+            pass
+
+    session = Session()
+    service = WeatherService(session, object())
+    service._persist(SimpleNamespace(id=farm_id), weather)
+
+    assert session.deleted == [duplicate]
+    assert session.added == []
+    assert first.issued_at == weather.fetched_at
+    assert first.precipitation_mm == weather.daily[0].precipitation_mm
 
 
 def test_weather_service_deduplicates_concurrent_provider_requests(monkeypatch) -> None:

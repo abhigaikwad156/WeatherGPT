@@ -5,14 +5,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.domain.models import Farm, WeatherAlert, WeatherForecast, WeatherObservation
-from app.weather.factory import build_provider
+from app.weather.factory import build_cache, build_provider
 from app.weather.providers import WeatherProviderError
 from app.weather.service import WeatherService
+from app.weather.types import NormalizedWeather
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,16 @@ class WeatherResult:
     rainfall_mm: float | None = None
     alerts: list[dict[str, object]] | None = None
     source: str | None = None
+    stale: bool = False
+    freshness_at: datetime | None = None
+
+    @property
+    def weather_stale(self) -> bool:
+        return self.stale
+
+    @property
+    def weather_updated_at(self) -> datetime | None:
+        return self.freshness_at
 
 
 class WeatherTool:
@@ -47,46 +58,62 @@ class WeatherTool:
         farm = self._farm()
         if farm is None:
             return None
+        fallback_weather = None
         if intent in {"CURRENT_WEATHER", "FORECAST", "RAINFALL"}:
             try:
-                self._ensure_weather_data(farm, intent)
+                fallback_weather = self._ensure_weather_data(farm, intent)
             except WeatherProviderError as error:
                 logger.warning(
                     "Weather provider unavailable; returning stored readings only (%s)",
                     type(error).__name__,
                 )
         if intent == "CURRENT_WEATHER":
-            return self.current_weather(farm)
+            return self.current_weather(farm, fallback_weather)
         if intent == "FORECAST":
-            return self.forecast(farm)
+            return self.forecast(farm, fallback_weather)
         if intent == "RAINFALL":
-            return self.rainfall(farm)
+            return self.rainfall(farm, fallback_weather)
         if intent == "WEATHER_ALERT":
             return self.alerts(farm)
         return WeatherResult(intent, farm.id, farm.name)
 
-    def _ensure_weather_data(self, farm: Farm, intent: str) -> None:
-        """Fetch a fresh provider result when this farm has not been hydrated yet."""
-        has_observation = self.session.scalar(
-            select(WeatherObservation.id)
-            .where(WeatherObservation.farm_id == farm.id)
-            .limit(1)
-        )
-        has_forecast = self.session.scalar(
-            select(WeatherForecast.id)
-            .where(WeatherForecast.farm_id == farm.id)
-            .limit(1)
-        )
-        if intent in {"CURRENT_WEATHER", "RAINFALL"} and has_observation is not None:
-            return
-        if intent == "FORECAST" and has_forecast is not None:
-            return
-        WeatherService(
+    def _ensure_weather_data(self, farm: Farm, intent: str) -> NormalizedWeather | None:
+        """Refresh absent or expired readings through the configured cache boundary."""
+        now = datetime.now(UTC)
+        freshness_limit = timedelta(seconds=get_settings().weather_cache_ttl_seconds)
+        needs_refresh = True
+        if intent in {"CURRENT_WEATHER", "RAINFALL"}:
+            observation = self.session.scalar(
+                select(WeatherObservation)
+                .where(WeatherObservation.farm_id == farm.id)
+                .order_by(WeatherObservation.observed_at.desc())
+            )
+            if observation and _is_fresh(observation.observed_at, now, freshness_limit):
+                return None
+            needs_refresh = observation is not None
+        else:
+            latest_forecast_issued_at = self.session.scalar(
+                select(func.max(WeatherForecast.issued_at)).where(
+                    WeatherForecast.farm_id == farm.id,
+                    WeatherForecast.forecast_for >= now,
+                    WeatherForecast.forecast_for <= now + timedelta(days=3),
+                )
+            )
+            if latest_forecast_issued_at and _is_fresh(
+                latest_forecast_issued_at, now, freshness_limit
+            ):
+                return None
+            needs_refresh = latest_forecast_issued_at is not None
+        settings = get_settings()
+        return WeatherService(
             self.session,
-            build_provider(get_settings()),
-        ).get_weather(farm)
+            build_provider(settings),
+            build_cache(settings),
+        ).get_weather(farm, refresh=needs_refresh)
 
-    def current_weather(self, farm: Farm) -> WeatherResult:
+    def current_weather(
+        self, farm: Farm, fallback_weather: NormalizedWeather | None = None
+    ) -> WeatherResult:
         observation = self.session.scalar(
             select(WeatherObservation)
             .where(WeatherObservation.farm_id == farm.id)
@@ -94,7 +121,21 @@ class WeatherTool:
         )
         current = None
         source = None
-        if observation is not None:
+        normalized_current = fallback_weather.current if fallback_weather else None
+        if fallback_weather is not None and normalized_current is not None and (
+            observation is None or normalized_current.observed_at > observation.observed_at
+        ):
+            observed_at = normalized_current.observed_at
+            current = {
+                "observed_at": observed_at,
+                "temperature_celsius": normalized_current.temperature_celsius,
+                "humidity_percent": normalized_current.humidity_percent,
+                "rainfall_mm": normalized_current.rainfall_mm,
+                "wind_speed_kph": normalized_current.wind_speed_kph,
+            }
+            source = fallback_weather.provider
+        elif observation is not None:
+            observed_at = observation.observed_at
             current = {
                 "observed_at": observation.observed_at,
                 "temperature_celsius": observation.temperature_celsius,
@@ -103,9 +144,26 @@ class WeatherTool:
                 "wind_speed_kph": observation.wind_speed_kph,
             }
             source = observation.provider
-        return WeatherResult("CURRENT_WEATHER", farm.id, farm.name, current=current, source=source)
+        else:
+            observed_at = None
+        return WeatherResult(
+            "CURRENT_WEATHER",
+            farm.id,
+            farm.name,
+            current=current,
+            source=source,
+            stale=observed_at is not None
+            and not _is_fresh(
+                observed_at,
+                datetime.now(UTC),
+                timedelta(seconds=get_settings().weather_cache_ttl_seconds),
+            ),
+            freshness_at=observed_at,
+        )
 
-    def forecast(self, farm: Farm) -> WeatherResult:
+    def forecast(
+        self, farm: Farm, fallback_weather: NormalizedWeather | None = None
+    ) -> WeatherResult:
         now = datetime.now(UTC)
         forecasts = self.session.scalars(
             select(WeatherForecast)
@@ -116,6 +174,41 @@ class WeatherTool:
             )
             .order_by(WeatherForecast.forecast_for.asc())
         ).all()
+        latest_by_date = {}
+        for item in forecasts:
+            key = item.forecast_for.date()
+            current = latest_by_date.get(key)
+            if current is None or item.issued_at > current.issued_at:
+                latest_by_date[key] = item
+        forecasts = sorted(latest_by_date.values(), key=lambda item: item.forecast_for)
+        issued_at = max((item.issued_at for item in forecasts), default=None)
+        use_cached_forecast = fallback_weather is not None and (
+            issued_at is None or fallback_weather.fetched_at > issued_at
+        )
+        if use_cached_forecast and fallback_weather is not None:
+            issued_at = fallback_weather.fetched_at
+            return WeatherResult(
+                "FORECAST",
+                farm.id,
+                farm.name,
+                forecast=[
+                    {
+                        "forecast_for": item.forecast_for,
+                        "temperature_min_celsius": item.temperature_min_celsius,
+                        "temperature_max_celsius": item.temperature_max_celsius,
+                        "precipitation_mm": item.precipitation_mm,
+                        "rain_probability_percent": item.rain_probability_percent,
+                    }
+                    for item in fallback_weather.daily
+                ],
+                source=fallback_weather.provider,
+                stale=not _is_fresh(
+                    issued_at,
+                    now,
+                    timedelta(seconds=get_settings().weather_cache_ttl_seconds),
+                ),
+                freshness_at=issued_at,
+            )
         return WeatherResult(
             "FORECAST",
             farm.id,
@@ -131,9 +224,18 @@ class WeatherTool:
                 for item in forecasts
             ],
             source=forecasts[0].provider if forecasts else None,
+            stale=issued_at is not None
+            and not _is_fresh(
+                issued_at,
+                now,
+                timedelta(seconds=get_settings().weather_cache_ttl_seconds),
+            ),
+            freshness_at=issued_at,
         )
 
-    def rainfall(self, farm: Farm) -> WeatherResult:
+    def rainfall(
+        self, farm: Farm, fallback_weather: NormalizedWeather | None = None
+    ) -> WeatherResult:
         observation = self.session.scalar(
             select(WeatherObservation)
             .where(WeatherObservation.farm_id == farm.id)
@@ -142,14 +244,34 @@ class WeatherTool:
         rainfall = (
             float(observation.rainfall_mm) if observation and observation.rainfall_mm else None
         )
+        observed_at = observation.observed_at if observation else None
+        normalized_current = fallback_weather.current if fallback_weather else None
+        use_cached_current = normalized_current is not None and (
+            observation is None or normalized_current.observed_at > observation.observed_at
+        )
+        if use_cached_current and normalized_current is not None:
+            rainfall = normalized_current.rainfall_mm
+            observed_at = normalized_current.observed_at
         return WeatherResult(
             "RAINFALL",
             farm.id,
             farm.name,
             rainfall_mm=rainfall,
-            source=observation.provider if observation else None,
+            source=(
+                observation.provider
+                if observation
+                else fallback_weather.provider
+                if fallback_weather is not None
+                else None
+            ),
+            stale=observed_at is not None
+            and not _is_fresh(
+                observed_at,
+                datetime.now(UTC),
+                timedelta(seconds=get_settings().weather_cache_ttl_seconds),
+            ),
+            freshness_at=observed_at,
         )
-
     def alerts(self, farm: Farm) -> WeatherResult:
         now = datetime.now(UTC)
         alerts = self.session.scalars(
@@ -178,3 +300,8 @@ class WeatherTool:
                 for item in alerts
             ],
         )
+
+
+def _is_fresh(timestamp: datetime, now: datetime, max_age: timedelta) -> bool:
+    normalized = timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp
+    return now - max_age <= normalized.astimezone(UTC) <= now

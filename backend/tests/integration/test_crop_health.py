@@ -276,6 +276,49 @@ def test_crop_analysis_requests_more_information_when_no_sources(monkeypatch):
     assert response.json()["sources"] == []
 
 
+def test_crop_analysis_rejects_unknown_source_references(monkeypatch):
+    from app.api.v1.routes import crop_health
+
+    client, _, session = setup_client()
+    chunk = RetrievedChunk(
+        DocumentChunk(
+            document_id=uuid4(),
+            chunk_id=uuid4(),
+            text="A relevant crop health reference.",
+            metadata=SourceMetadata(
+                source_id="guide-1",
+                title="Crop guide",
+                publisher="Extension",
+            ),
+            ordinal=0,
+        ),
+        score=0.9,
+    )
+
+    class Retriever:
+        def retrieve(self, _query, *, limit):
+            assert limit == 5
+            return [chunk]
+
+    class Gemini:
+        def __init__(self, _settings):
+            pass
+
+        def respond(self, *_args):
+            return "A possible cause is leaf spot [fabricated-source]."
+
+    monkeypatch.setattr(crop_health, "_retrieval_service", lambda _session: Retriever())
+    monkeypatch.setattr(crop_health, "GeminiChatService", Gemini)
+
+    response = client.post("/api/v1/crop-health/analyze", json=valid_payload(session))
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "insufficient_information"
+    assert response.json()["analysis"] is None
+    assert "did not provide verifiable references" in response.json()["follow_up"]
+    assert response.json()["sources"][0]["source_id"] == "guide-1"
+
+
 def test_crop_analysis_reports_ai_service_failure(monkeypatch):
     from app.api.v1.routes import crop_health
 

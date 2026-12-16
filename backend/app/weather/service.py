@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import Future
+from datetime import UTC, datetime
 from threading import Lock
 from uuid import UUID
 
@@ -130,18 +131,41 @@ class WeatherService:
             observation.rainfall_mm = current.rainfall_mm
             observation.wind_speed_kph = current.wind_speed_kph
         issued_at = weather.fetched_at
+        expired_forecasts = self.session.scalars(
+            select(WeatherForecast).where(
+                WeatherForecast.farm_id == farm.id,
+                WeatherForecast.forecast_for < datetime.now(UTC),
+            )
+        ).all()
+        for expired in expired_forecasts:
+            self.session.delete(expired)
         for item in weather.daily:
-            self.session.add(
-                WeatherForecast(
+            matching_forecasts = self.session.scalars(
+                select(WeatherForecast).where(
+                    WeatherForecast.farm_id == farm.id,
+                    WeatherForecast.forecast_for == item.forecast_for,
+                    WeatherForecast.provider == weather.provider,
+                )
+            ).all()
+            forecast = next(
+                (record for record in matching_forecasts if record.issued_at == issued_at),
+                matching_forecasts[0] if matching_forecasts else None,
+            )
+            for duplicate in matching_forecasts:
+                if duplicate is not forecast:
+                    self.session.delete(duplicate)
+            if forecast is None:
+                forecast = WeatherForecast(
                     farm_id=farm.id,
                     forecast_for=item.forecast_for,
                     issued_at=issued_at,
                     provider=weather.provider,
-                    condition=item.condition,
-                    temperature_min_celsius=item.temperature_min_celsius,
-                    temperature_max_celsius=item.temperature_max_celsius,
-                    precipitation_mm=item.precipitation_mm,
-                    rain_probability_percent=item.rain_probability_percent,
                 )
-            )
+                self.session.add(forecast)
+            forecast.issued_at = issued_at
+            forecast.condition = item.condition
+            forecast.temperature_min_celsius = item.temperature_min_celsius
+            forecast.temperature_max_celsius = item.temperature_max_celsius
+            forecast.precipitation_mm = item.precipitation_mm
+            forecast.rain_probability_percent = item.rain_probability_percent
         self.session.flush()

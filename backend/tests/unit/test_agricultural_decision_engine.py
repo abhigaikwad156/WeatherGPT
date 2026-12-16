@@ -180,6 +180,8 @@ def test_sugarcane_profile_matches_crop_soil_method_stage_and_maharashtra() -> N
     assert decision.decision == DecisionValue.NEEDS_INPUT
     assert decision.metadata["applicable_crop_stage"] == "tillering"
     assert decision.metadata["source"]["publisher"] == "Tamil Nadu Agricultural University (TNAU)"
+    assert decision.metadata["source"]["source_region"] == "Tamil Nadu"
+    assert decision.metadata["source"]["review_status"] == "supporting_only"
     assert "local_agronomist_review" in decision.metadata["missing_inputs"]
     assert "irrigation_layout" in decision.metadata["missing_inputs"]
 

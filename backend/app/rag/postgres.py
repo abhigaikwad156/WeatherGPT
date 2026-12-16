@@ -166,6 +166,7 @@ class PgVectorChunkRepository(ChunkRepository):
             "query": " | ".join(f"{token}:*" for token in tokens),
             "limit": limit,
             "minimum_matches": minimum_matches,
+            "token_count": len(tokens),
         }
         params.update({f"term_{index}": f"{token}:*" for index, token in enumerate(tokens)})
         for field in ("document_type", "language", "publisher", "source_id"):
@@ -176,7 +177,7 @@ class PgVectorChunkRepository(ChunkRepository):
         statement = text(
             f"""
             SELECT chunk_id, document_id, ordinal, content, metadata,
-                   ts_rank_cd({vector}, {query_expression}) AS score
+                   ({term_match})::float / :token_count AS score
             FROM agricultural_document_chunks
             WHERE {' AND '.join(clauses)}
             ORDER BY score DESC, ordinal

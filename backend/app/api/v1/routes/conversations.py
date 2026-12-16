@@ -1,6 +1,6 @@
 """Conversational weather API."""
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.dependencies import CurrentUser, DatabaseSession
@@ -27,9 +27,16 @@ def send_message(
     request: ConversationMessageRequest,
     user: CurrentUser,
     session: DatabaseSession,
+    app_request: Request,
 ) -> ConversationResponse:
     try:
-        conversation, message, intent, result = handle_message(session, user.id, request)
+        conversation, message, intent, result = handle_message(
+            session,
+            user.id,
+            request,
+            gemini_client=getattr(app_request.app.state, "gemini_http_client", None),
+            embedding_client=getattr(app_request.app.state, "embedding_http_client", None),
+        )
         session.commit()
         session.refresh(message)
     except ConversationNotFoundError:
@@ -92,6 +99,8 @@ def send_message(
         rainfall_mm=weather_result.rainfall_mm if weather_result else None,
         alerts=weather_result.alerts if weather_result else None,
         source=weather_result.source if weather_result else None,
+        weather_stale=weather_result.weather_stale if weather_result else False,
+        weather_updated_at=weather_result.weather_updated_at if weather_result else None,
         agricultural=agricultural,
         knowledge_sources=(
             agricultural_result.citations

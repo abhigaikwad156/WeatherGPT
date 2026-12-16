@@ -381,7 +381,11 @@ class AgriculturalChatPipeline:
         )
         decision = self.decision_engine.evaluate(agricultural_inputs)[entities.requested_action]
         retrieved: list[RetrievedChunk] = []
-        if entities.knowledge_required and self.retrieval_service:
+        if (
+            entities.knowledge_required
+            and self.retrieval_service
+            and decision.decision_type != DecisionType.IRRIGATION
+        ):
             retrieval_query = self._retrieval_query(question, farmer, weather, entities)
             # Run one vector search, then prefer same-language material in its
             # ranked results. This keeps cross-language fallbacks available

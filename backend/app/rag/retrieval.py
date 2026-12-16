@@ -34,9 +34,13 @@ class RetrievalService:
             raise ValueError("query must not be empty")
         if limit <= 0:
             raise ValueError("limit must be positive")
+        score_floor = self.minimum_score if minimum_score is None else minimum_score
+        if not -1.0 <= score_floor <= 1.0:
+            raise ValueError("minimum_score must be between -1 and 1")
         if self.embedding_provider is None:
             logger.warning("Agricultural embeddings are unavailable; using lexical retrieval")
-            return self.repository.search_text(query, limit, filters)
+            results = self.repository.search_text(query, limit, filters)
+            return [result for result in results if result.score >= score_floor]
         try:
             embedding = tuple(self.embedding_provider.embed(query))
         except RuntimeError as error:
@@ -44,7 +48,8 @@ class RetrievalService:
                 "Agricultural query embedding failed; using lexical retrieval (%s)",
                 type(error).__name__,
             )
-            return self.repository.search_text(query, limit, filters)
+            results = self.repository.search_text(query, limit, filters)
+            return [result for result in results if result.score >= score_floor]
         provider_name = getattr(self.embedding_provider, "provider_name", None)
         model_name = getattr(self.embedding_provider, "model_name", None)
         embedding_filters = RetrievalFilter(
@@ -56,9 +61,6 @@ class RetrievalService:
             embedding_model=model_name,
         )
         results = self.repository.search(embedding, limit, embedding_filters)
-        score_floor = self.minimum_score if minimum_score is None else minimum_score
-        if not -1.0 <= score_floor <= 1.0:
-            raise ValueError("minimum_score must be between -1 and 1")
         return [result for result in results if result.score >= score_floor]
 
     @staticmethod

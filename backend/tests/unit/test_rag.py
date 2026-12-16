@@ -888,6 +888,27 @@ def test_retrieval_falls_back_to_lexical_search_when_embedding_fails() -> None:
     assert results[0].chunk.metadata.source_id == "sugarcane-irrigation"
 
 
+def test_lexical_fallback_applies_configured_relevance_floor() -> None:
+    repository = InMemoryChunkRepository()
+    DocumentIngestionService(
+        repository, HashEmbeddingProvider(), {"Agriculture Department"}
+    ).ingest(
+        b"Sugarcane irrigation guidance describes drip scheduling.",
+        "text/plain",
+        metadata(source_id="sugarcane-irrigation"),
+    )
+
+    class UnavailableEmbeddingProvider:
+        dimension = 1536
+
+        def embed(self, text: str, *, task_type: str = "RETRIEVAL_QUERY") -> tuple[float, ...]:
+            raise RuntimeError("embedding unavailable")
+
+    retrieval = RetrievalService(repository, UnavailableEmbeddingProvider(), minimum_score=0.8)
+
+    assert retrieval.retrieve("sugarcane irrigation practices") == []
+
+
 def test_source_documents_deduplicates_chunks_and_returns_empty_for_no_results() -> None:
     source = metadata(source_id="shared-guide", source_uri="https://example.org/guide")
     document_id = uuid4()

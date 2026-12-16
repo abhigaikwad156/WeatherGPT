@@ -1,7 +1,12 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 
-import type { FarmingSchedule, FarmingTask } from "../api/types";
+import type {
+  FarmingAgentResponse,
+  FarmingSchedule,
+  FarmingTask,
+  FarmingTaskProposal
+} from "../api/types";
 import { weatherGptApi } from "../api/weatherGpt";
 import { FarmingPlannerPage } from "./FarmingPlannerPage";
 
@@ -9,6 +14,8 @@ vi.mock("../api/weatherGpt", () => ({
   weatherGptApi: {
     getFarms: vi.fn(),
     getFarmingTasks: vi.fn(),
+    runFarmingAgent: vi.fn(),
+    approveFarmingAgent: vi.fn(),
     updateFarmingTask: vi.fn(),
     deleteFarmingTask: vi.fn()
   }
@@ -45,6 +52,17 @@ const schedule: FarmingSchedule = {
   tasks: [task]
 };
 
+const proposal: FarmingTaskProposal = {
+  name: task.name,
+  description: task.description,
+  reason: "Review crop condition before planning additional work.",
+  suggested_date: "2026-12-17",
+  frequency: "once",
+  priority: "medium",
+  source_supported: false,
+  source_ids: []
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(weatherGptApi.getFarms).mockResolvedValue([
@@ -67,6 +85,22 @@ beforeEach(() => {
     schedule: null,
     tasks: []
   });
+  vi.mocked(weatherGptApi.runFarmingAgent).mockResolvedValue({
+    status: "awaiting_approval",
+    summary: "Review the field before scheduling further work.",
+    tasks: [proposal],
+    events: [],
+    iterations: 1,
+    schedule: null
+  });
+  vi.mocked(weatherGptApi.approveFarmingAgent).mockResolvedValue({
+    status: "completed",
+    summary: schedule.summary,
+    tasks: [proposal],
+    events: [],
+    iterations: 1,
+    schedule
+  } satisfies FarmingAgentResponse);
   vi.mocked(weatherGptApi.updateFarmingTask).mockResolvedValue(task);
   vi.mocked(weatherGptApi.deleteFarmingTask).mockResolvedValue(undefined);
 });
@@ -76,7 +110,14 @@ test("generates a schedule and completes an AI task", async () => {
 
   fireEvent.click(await screen.findByRole("button", { name: "Ask Agent to Plan" }));
 
-  expect(await screen.findByText("Inspect the field")).toBeInTheDocument();
+  expect(await screen.findByText(proposal.name)).toBeInTheDocument();
+  expect(weatherGptApi.runFarmingAgent).toHaveBeenCalledWith(
+    "farm-1",
+    "Plan the next farming activities for this farm."
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Approve and save tasks" }));
+
+  expect(await screen.findByRole("heading", { name: "Inspect the field" })).toBeInTheDocument();
   expect(screen.getByText("AI-generated suggestion")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Complete" }));
 

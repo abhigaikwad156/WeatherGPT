@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
@@ -11,21 +12,31 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.dependencies import CurrentUser, DatabaseSession
 from app.conversation.gemini import GeminiChatService, GeminiError
 from app.core.config import get_settings
-from app.rag.retrieval import RetrievalService
-from app.services.conversations import _retrieval_service
 from app.domain.models import CropHealthReport, Farm, FarmerCrop
+from app.rag.retrieval import RetrievalService
 from app.schemas.crop_health import (
     CropHealthAnalysisRequest,
     CropHealthAnalysisResponse,
     CropHealthReportCreate,
     CropHealthReportResponse,
 )
+from app.services.conversations import _retrieval_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/crop-health")
+_SOURCE_REFERENCE = re.compile(r"\[([^\[\]]+)\]")
+_INSUFFICIENT_EVIDENCE_FOLLOW_UP = (
+    "The analysis did not provide verifiable references to the retrieved sources, so "
+    "I cannot offer a source-backed explanation. Please describe which plant parts are "
+    "affected, the appearance and spread of symptoms, and recent changes in weather or care."
+)
 
 
-@router.post("/reports", response_model=CropHealthReportResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/reports",
+    response_model=CropHealthReportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
 def create_report(
     request: CropHealthReportCreate,
     user: CurrentUser,
@@ -134,7 +145,8 @@ def analyze_crop_health(
             f"{question}\n\nAnalyze symptoms cautiously; this is not a confirmed diagnosis. "
             "Use only the supplied excerpts for disease explanations, management, or "
             "prevention claims. Separate possible explanations and their matching reported "
-            "symptoms from safe management and prevention guidance. Cite source IDs for "
+            "symptoms from safe management and prevention guidance. Cite each source using "
+            "exactly its bracketed source ID, for example [guide-123]. Cite source IDs for "
             "every source-supported claim. If a requested detail is not supported by an "
             "excerpt, say so and do not guess. Do not name pesticides or give chemical "
             "treatment instructions or dosages. If the evidence or symptoms are insufficient, "
@@ -148,6 +160,16 @@ def analyze_crop_health(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Crop health analysis is temporarily unavailable. Please try again.",
         ) from error
+
+    valid_source_ids = {str(source["source_id"]) for source in sources}
+    references = _SOURCE_REFERENCE.findall(analysis)
+    if not references or any(reference.strip() not in valid_source_ids for reference in references):
+        return CropHealthAnalysisResponse(
+            status="insufficient_information",
+            analysis=None,
+            follow_up=_INSUFFICIENT_EVIDENCE_FOLLOW_UP,
+            sources=sources,
+        )
 
     return CropHealthAnalysisResponse(
         status="analysis",

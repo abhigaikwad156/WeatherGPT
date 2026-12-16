@@ -7,6 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 from uuid import UUID
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -46,8 +47,27 @@ class AgriculturalKnowledgeResult:
     citations: list[dict[str, object]]
 
 
+class _RequestRetrievalCache:
+    """Memoize identical retrieval calls for the lifetime of one message request."""
+
+    def __init__(self, retrieval: RetrievalService) -> None:
+        self.retrieval = retrieval
+        self.results: dict[tuple[object, ...], list] = {}
+
+    def retrieve(self, query: str, **kwargs):
+        key = query if not kwargs else (query, repr(sorted(kwargs.items())))
+        if key not in self.results:
+            self.results[key] = self.retrieval.retrieve(query, **kwargs)
+        return list(self.results[key])
+
+
 def handle_message(
-    session: Session, user_id: UUID, request: ConversationMessageRequest
+    session: Session,
+    user_id: UUID,
+    request: ConversationMessageRequest,
+    *,
+    gemini_client: httpx.Client | None = None,
+    embedding_client: httpx.Client | None = None,
 ) -> tuple[Conversation, Message, WeatherIntent, WeatherResult | None]:
     conversation = None
     if request.conversation_id is not None:
@@ -92,13 +112,18 @@ def handle_message(
     )
     if agricultural_question:
         try:
-            retrieval_service = _retrieval_service(session)
+            retrieval_service = (
+                _retrieval_service(session)
+                if embedding_client is None
+                else _retrieval_service(session, embedding_client)
+            )
         except (SQLAlchemyError, RuntimeError, ValueError) as error:
             logger.warning(
                 "Agricultural retrieval setup failed; continuing without source retrieval (%s)",
                 type(error).__name__,
             )
         if retrieval_service is not None:
+            retrieval_service = _RequestRetrievalCache(retrieval_service)
             try:
                 agricultural_result = AgriculturalChatPipeline(
                     DatabaseFarmerContextTool(session),
@@ -156,13 +181,20 @@ def handle_message(
         if agricultural_question and result is None
         else WeatherExplanationService().explain(result, request.language)
     )
-    if (
+    if result is not None and result.weather_stale:
+        explanation = WeatherExplanationService().explain(result, request.language)
+    elif (
         agricultural_result is not None
         and agricultural_result.decision.decision_type == DecisionType.IRRIGATION
     ):
         explanation = agricultural_result.explanation
     else:
-        explanation = GeminiChatService(get_settings()).respond(
+        gemini = (
+            GeminiChatService(get_settings(), gemini_client)
+            if gemini_client is not None
+            else GeminiChatService(get_settings())
+        )
+        explanation = gemini.respond(
             request.content, request.language, fallback_explanation
         )
     assistant_message = Message(
@@ -270,11 +302,13 @@ def _is_clearly_general_question(content: str) -> bool:
     )
 
 
-def _retrieval_service(session: Session) -> RetrievalService:
+def _retrieval_service(
+    session: Session, client: httpx.Client | None = None
+) -> RetrievalService:
     """Build the pgvector-backed RAG service with the migration's 1536 dimensions."""
     settings = get_settings()
     repository = PgVectorChunkRepository(session.get_bind())
-    embeddings = create_embedding_provider(settings)
+    embeddings = create_embedding_provider(settings, client=client)
     return RetrievalService(repository, embeddings, settings.rag_minimum_score)
 
 

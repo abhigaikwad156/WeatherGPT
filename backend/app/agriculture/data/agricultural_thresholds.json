@@ -27,7 +27,7 @@
         "document_title": "Sugarcane Irrigation Management",
         "source_uri": "https://agritech.tnau.ac.in/agriculture/agri_irrigationmgt_sugarcane.html",
         "page_or_section": "Sugarcane Water Management; paired-row drip irrigation",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The paired-row drip passage states irrigation once in three days based on evapotranspiration demand, for the described system configuration.",
         "review_status": "supporting_only"
       }
@@ -44,7 +44,7 @@
         "document_title": "Sugarcane Irrigation Management",
         "source_uri": "https://agritech.tnau.ac.in/agriculture/agri_irrigationmgt_sugarcane.html",
         "page_or_section": "Sugarcane Water Management; stage-wise irrigation interval table",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The stage-wise interval table lists 8 days for sandy and 10 days for clay soil during tillering.",
         "review_status": "supporting_only"
       }
@@ -59,7 +59,7 @@
         "document_title": "Sugarcane Irrigation Management",
         "source_uri": "https://agritech.tnau.ac.in/agriculture/agri_irrigationmgt_sugarcane.html",
         "page_or_section": "Sugarcane Water Management; stage-wise irrigation interval table",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The stage-wise interval table lists 8 days for sandy and 10 days for clay soil during grand growth.",
         "review_status": "supporting_only"
       }
@@ -74,7 +74,7 @@
         "document_title": "Sugarcane Irrigation Management",
         "source_uri": "https://agritech.tnau.ac.in/agriculture/agri_irrigationmgt_sugarcane.html",
         "page_or_section": "Sugarcane Water Management; stage-wise irrigation interval table",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The stage-wise interval table lists 10 days for sandy and 14 days for clay soil during maturity.",
         "review_status": "supporting_only"
       }
@@ -89,7 +89,7 @@
         "document_title": "Sugarcane Irrigation Management",
         "source_uri": "https://agritech.tnau.ac.in/agriculture/agri_irrigationmgt_sugarcane.html",
         "page_or_section": "Sugarcane Water Management; IW/CPE ratio guidance",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The listed IW/CPE ratios are 0.75, 0.75, and 0.50 for tillering, grand growth, and maturity.",
         "review_status": "supporting_only"
       }
@@ -104,7 +104,7 @@
         "document_title": "Sugarcane Irrigation Management",
         "source_uri": "https://agritech.tnau.ac.in/agriculture/agri_irrigationmgt_sugarcane.html",
         "page_or_section": "Sugarcane Water Management; germination-stage guidance",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The passage describes shallow 2-3 cm wetting and shorter intervals, particularly for sandy soil.",
         "review_status": "supporting_only"
       }
@@ -119,7 +119,7 @@
         "document_title": "Sugarcane Irrigation Management",
         "source_uri": "https://agritech.tnau.ac.in/agriculture/agri_irrigationmgt_sugarcane.html",
         "page_or_section": "Sugarcane Water Management; paired-row drip irrigation",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The paired-row drip passage states irrigation once in three days based on evapotranspiration demand, for the described system configuration.",
         "review_status": "supporting_only"
       }
@@ -134,7 +134,7 @@
         "document_title": "Sugarcane Irrigation Management",
         "source_uri": "https://agritech.tnau.ac.in/agriculture/agri_irrigationmgt_sugarcane.html",
         "page_or_section": "Sugarcane Water Management; pit method drip irrigation",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The separate pit-drip passage describes daily or alternate-day irrigation.",
         "review_status": "supporting_only"
       }
@@ -149,7 +149,7 @@
         "document_title": "TNAU Sustainable Sugarcane Initiative",
         "source_uri": "https://agritech.tnau.ac.in/SSI/ssi_technology_eng.html",
         "page_or_section": "Drip Irrigation and fertigation",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The SSI passage gives daily or once-in-three-days drip scheduling based on soil type, without assigning an interval to a particular soil.",
         "review_status": "supporting_only"
       }
@@ -163,7 +163,7 @@
         "document_title": "TNAU Expert System for Sugarcane - Frequently Asked Questions",
         "source_uri": "https://agritech.tnau.ac.in/expert_system/sugar/faq.html",
         "page_or_section": "FAQ: rainfall requirement for cultivating sugarcane",
-        "source_region": "Maharashtra",
+        "source_region": "Tamil Nadu",
         "evidence_claim": "The FAQ gives a total rainfall range with a distribution caveat and does not provide an irrigation trigger.",
         "review_status": "supporting_only"
       }

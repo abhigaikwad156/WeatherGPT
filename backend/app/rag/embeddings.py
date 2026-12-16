@@ -1,6 +1,7 @@
 """Embedding provider contract and deterministic test embedding."""
 
 import hashlib
+import logging
 import math
 import re
 import threading
@@ -12,6 +13,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.core.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 class EmbeddingProvider(Protocol):
@@ -91,6 +94,8 @@ class GeminiEmbeddingProvider:
                 "Gemini embedding quota cooldown is active; retry in "
                 f"{math.ceil(retry_after)} seconds"
             )
+        started = time.perf_counter()
+        status_code: int | str = "error"
         try:
             response = self.client.post(
                 self._endpoint.format(model=self.model),
@@ -102,6 +107,7 @@ class GeminiEmbeddingProvider:
                     "outputDimensionality": self.dimension,
                 },
             )
+            status_code = response.status_code
             response.raise_for_status()
             payload = response.json()
             values = payload["embedding"]["values"]
@@ -118,6 +124,12 @@ class GeminiEmbeddingProvider:
             raise RuntimeError("Gemini embedding request failed") from error
         except (KeyError, TypeError, ValueError) as error:
             raise RuntimeError("Gemini returned an invalid embedding response") from error
+        finally:
+            logger.info(
+                "Gemini embedding attempt status=%s duration_ms=%d",
+                status_code,
+                round((time.perf_counter() - started) * 1000),
+            )
         if len(embedding) != self.dimension or not all(math.isfinite(value) for value in embedding):
             raise RuntimeError(
                 f"Gemini embedding must contain {self.dimension} finite values"
@@ -405,7 +417,9 @@ class CohereEmbeddingProvider:
         return embeddings
 
 
-def create_embedding_provider(settings: Settings) -> EmbeddingProvider | None:
+def create_embedding_provider(
+    settings: Settings, *, client: httpx.Client | None = None
+) -> EmbeddingProvider | None:
     """Create the configured embedding provider for both ingestion and query paths."""
     provider_name = settings.embedding_provider
     dimension = settings.rag_embedding_dimension
@@ -414,9 +428,10 @@ def create_embedding_provider(settings: Settings) -> EmbeddingProvider | None:
             settings.dashscope_api_key or "",
             settings.dashscope_base_url or "",
             dimension,
+            client,
         )
     if provider_name == "cohere":
-        return CohereEmbeddingProvider(settings.cohere_api_key or "", dimension)
+        return CohereEmbeddingProvider(settings.cohere_api_key or "", dimension, client)
     if provider_name == "gemini":
         api_key = settings.gemini_api_key
         if not api_key:
@@ -425,6 +440,7 @@ def create_embedding_provider(settings: Settings) -> EmbeddingProvider | None:
             api_key,
             settings.rag_embedding_model,
             dimension,
+            client,
         )
     raise ValueError(f"Unsupported embedding provider: {provider_name}")
 

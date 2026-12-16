@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -41,6 +42,22 @@ from app.services.conversations import AgriculturalKnowledgeResult, _is_agricult
 
 FARM_ID = uuid4()
 USER_ID = uuid4()
+
+
+def test_request_retrieval_cache_reuses_identical_query() -> None:
+    class Retrieval:
+        calls = 0
+
+        def retrieve(self, query: str, **_kwargs):
+            self.calls += 1
+            return [query]
+
+    retrieval = Retrieval()
+    cached = conversation_service._RequestRetrievalCache(retrieval)
+
+    assert cached.retrieve("same query") == ["same query"]
+    assert cached.retrieve("same query") == ["same query"]
+    assert retrieval.calls == 1
 
 
 def test_weather_forecast_mentions_of_a_farm_stay_on_the_weather_path() -> None:
@@ -172,6 +189,23 @@ def test_agricultural_knowledge_is_retrieved_with_citations() -> None:
     assert result.citations[0]["source_id"] == "spray-1"
     assert "Spraying guide" in result.explanation
     assert "Spraying should follow the approved product label" in result.explanation
+
+
+def test_deterministic_irrigation_skips_rag_retrieval() -> None:
+    class Retrieval:
+        calls = 0
+
+        def retrieve(self, *_args, **_kwargs):
+            self.calls += 1
+            return []
+
+    retrieval = Retrieval()
+    result = pipeline(retrieval).answer(
+        USER_ID, "Should I irrigate my soybean tomorrow?", language="en", farm_id=FARM_ID
+    )
+
+    assert result.decision.decision_type is DecisionType.IRRIGATION
+    assert retrieval.calls == 0
 
 
 def test_pipeline_states_when_no_verified_guidance_is_available() -> None:
@@ -511,7 +545,7 @@ def test_conversation_route_returns_service_unavailable_for_database_errors(
 
     session = FakeSession()
 
-    def fail_with_database_error(*_args: object) -> None:
+    def fail_with_database_error(*_args: object, **_kwargs: object) -> None:
         raise SQLAlchemyError("database unavailable")
 
     monkeypatch.setattr(conversation_route, "handle_message", fail_with_database_error)
@@ -527,6 +561,13 @@ def test_conversation_route_returns_service_unavailable_for_database_errors(
                 is_active=True,
             ),
             session,
+            SimpleNamespace(
+                app=SimpleNamespace(
+                    state=SimpleNamespace(
+                        gemini_http_client=object(), embedding_http_client=object()
+                    )
+                )
+            ),
         )
 
     assert error.value.status_code == 503
@@ -569,7 +610,7 @@ def test_conversation_route_serializes_general_agriculture_citations(
     monkeypatch.setattr(
         conversation_route,
         "handle_message",
-        lambda *_args: (
+        lambda *_args, **_kwargs: (
             conversation,
             message,
             conversation_service.WeatherIntent.UNKNOWN,
@@ -581,6 +622,13 @@ def test_conversation_route_serializes_general_agriculture_citations(
         ConversationMessageRequest(content="What are sugarcane stages?", language="en"),
         user,
         FakeSession(),
+        SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(
+                    gemini_http_client=object(), embedding_http_client=object()
+                )
+            )
+        ),
     )
 
     assert response.message.metadata is not None

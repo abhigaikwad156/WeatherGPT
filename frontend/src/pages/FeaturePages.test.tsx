@@ -139,7 +139,7 @@ test("shows an actionable empty state when the user has no farm", async () => {
   expect(await screen.findByText(
     "Add a farm with its location before requesting recommendations."
   )).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Add a farm" })).toHaveAttribute("href", "/farms");
+  expect(screen.getByRole("link", { name: "Add a farm" })).toHaveAttribute("href", "/farm");
 });
 
 test("shows an error state when recommendations cannot be loaded", async () => {

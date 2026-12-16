@@ -18,7 +18,7 @@ def test_gemini_response_uses_key_and_returns_generated_text() -> None:
         assert "Never invent local conditions" in instruction
         assert "Do not state crop-specific stage durations" in instruction
         generation_config = json.loads(request.content)["generationConfig"]
-        assert generation_config["maxOutputTokens"] == 2048
+        assert generation_config["maxOutputTokens"] == 4096
         assert generation_config["thinkingConfig"] == {"thinkingLevel": "low"}
         return httpx.Response(
             200,
@@ -64,34 +64,21 @@ def test_gemini_response_surfaces_provider_errors() -> None:
         service.respond("Hello", "en", "No context")
 
 
-def test_gemini_retries_an_incomplete_response_with_a_larger_token_budget() -> None:
+def test_gemini_does_not_repeat_generation_after_max_tokens() -> None:
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
         max_output_tokens = json.loads(request.content)["generationConfig"]["maxOutputTokens"]
-        if calls == 1:
-            assert max_output_tokens == 2048
-            return httpx.Response(
-                200,
-                json={
-                    "candidates": [
-                        {
-                            "content": {"parts": [{"text": "Incomplete answer"}]},
-                            "finishReason": "MAX_TOKENS",
-                        }
-                    ]
-                },
-            )
         assert max_output_tokens == 4096
         return httpx.Response(
             200,
             json={
                 "candidates": [
                     {
-                        "content": {"parts": [{"text": "Complete answer."}]},
-                        "finishReason": "STOP",
+                        "content": {"parts": [{"text": "Incomplete answer"}]},
+                        "finishReason": "MAX_TOKENS",
                     }
                 ]
             },
@@ -102,10 +89,31 @@ def test_gemini_retries_an_incomplete_response_with_a_larger_token_budget() -> N
         httpx.Client(transport=httpx.MockTransport(handler)),
     )
 
-    assert service.respond("Explain irrigation", "en", "No live weather data.") == (
-        "Complete answer."
+    with pytest.raises(GeminiResponseError, match="response limit"):
+        service.respond("Explain irrigation", "en", "No live weather data.")
+    assert calls == 1
+
+
+def test_gemini_rate_limit_fails_without_retry_and_surfaces_retry_after() -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "7"},
+            json={"error": {"message": "quota exceeded"}},
+        )
+
+    service = GeminiChatService(
+        Settings(jwt_secret_key="x" * 32, gemini_api_key="test-key"),
+        httpx.Client(transport=httpx.MockTransport(handler)),
     )
-    assert calls == 2
+
+    with pytest.raises(GeminiResponseError, match="Retry-After: 7"):
+        service.respond("Hello", "en", "No context")
+    assert calls == 1
 
 
 def test_gemini_retries_transient_service_unavailable(monkeypatch) -> None:
@@ -215,3 +223,56 @@ def test_gemini_tool_agent_executes_multiple_tools_and_returns_final_json() -> N
     assert executed == ["get_farm_details", "get_weather"]
     assert len(events) == 4
     assert iterations == 2
+
+
+def test_gemini_generate_json_uses_response_schema() -> None:
+    schema = {"type": "object", "required": ["summary"]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["generationConfig"]["responseMimeType"] == "application/json"
+        assert payload["generationConfig"]["responseSchema"] == schema
+        assert "tools" not in payload
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": '{"summary":"Plan"}'}]}}]},
+        )
+
+    service = GeminiChatService(
+        Settings(jwt_secret_key="x" * 32, gemini_api_key="test-key"),
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    assert service.generate_json(
+        system_instruction="Return a plan.", prompt="Plan this farm.", response_schema=schema
+    ) == {"summary": "Plan"}
+
+
+def test_planner_gemini_does_not_retry_quota_responses(monkeypatch) -> None:
+    calls = 0
+    delays: list[float] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, json={"error": {"message": "quota exceeded"}})
+
+    monkeypatch.setattr("app.conversation.gemini.time.sleep", delays.append)
+    service = GeminiChatService(
+        Settings(
+            jwt_secret_key="x" * 32,
+            gemini_api_key="test-key",
+            gemini_max_retries=3,
+        ),
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        retry_quota_errors=False,
+    )
+
+    with pytest.raises(GeminiResponseError, match="quota exceeded"):
+        service.generate_json(
+            system_instruction="Return JSON.",
+            prompt="Plan.",
+            response_schema={"type": "object"},
+        )
+    assert calls == 1
+    assert delays == []

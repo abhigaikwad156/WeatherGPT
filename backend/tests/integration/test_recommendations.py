@@ -145,11 +145,25 @@ def test_recommendation_api_upserts_irrigation_decision(monkeypatch) -> None:
 
     first = client.get("/api/v1/recommendations")
     second = client.get("/api/v1/recommendations")
+    forced = client.get("/api/v1/recommendations?refresh=true")
 
-    assert first.status_code == second.status_code == 200
+    assert first.status_code == second.status_code == forced.status_code == 200
+    assert session.weather_refresh_flags == [False, False, True]
     assert len(session.added) == 1
     assert session.added[0].details["decision"] == "NEEDS_INPUT"
     assert session.added[0].decision_version == "irrigation-rules-v2"
+
+
+def test_recommendations_use_cache_unless_refresh_is_explicit(monkeypatch) -> None:
+    user_id = uuid4()
+    farm = _farm(user_id)
+    client, session = _client(monkeypatch, user_id, [farm], [], {farm.id: _weather(farm)})
+
+    cached = client.get("/api/v1/recommendations")
+    refreshed = client.get("/api/v1/recommendations?refresh=true")
+
+    assert cached.status_code == refreshed.status_code == 200
+    assert session.weather_refresh_flags == [False, True]
 
 
 def test_recommendation_api_requests_missing_planting_date_and_growth_stage(monkeypatch) -> None:
@@ -269,13 +283,14 @@ def _client(monkeypatch, user_id, farms, crops, weather, engine=None):
     from app.api.v1.routes import recommendations as route
 
     session = RecommendationSession(user_id, farms, crops)
+    session.weather_refresh_flags = []
 
     class StubWeatherService:
         def __init__(self, *_args) -> None:
             pass
 
         def get_weather(self, farm, *, refresh=False):
-            assert refresh is True
+            session.weather_refresh_flags.append(refresh)
             if isinstance(weather, Exception):
                 raise weather
             return weather[farm.id]

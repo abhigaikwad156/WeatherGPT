@@ -57,6 +57,10 @@ class WeatherMetadata(BaseModel):
     rainfall_mm: float | None = Field(default=None, serialization_alias="rainfallMm")
     alerts: list[dict[str, object]] | None = None
     source: str | None = None
+    weather_stale: bool = Field(default=False, serialization_alias="weatherStale")
+    weather_updated_at: datetime | None = Field(
+        default=None, serialization_alias="weatherUpdatedAt"
+    )
     agricultural: AgriculturalMetadata | None = None
     knowledge_sources: list[dict[str, object]] = Field(
         default_factory=list, serialization_alias="knowledgeSources"

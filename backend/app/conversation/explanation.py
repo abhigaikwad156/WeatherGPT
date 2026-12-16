@@ -17,17 +17,35 @@ class WeatherExplanationService:
             if not result.current:
                 return f"I do not have current weather data for {result.farm_name} yet."
             temperature = result.current["temperature_celsius"]
+            if result.stale:
+                return (
+                    f"I could not refresh weather for {result.farm_name}. The stored reading "
+                    f"is stale, observed at {result.freshness_at.isoformat()}, and must not "
+                    "be treated as current."
+                )
             return f"The latest verified reading for {result.farm_name} is {temperature}°C."
         if result.intent == "FORECAST":
             count = len(result.forecast or [])
             if count == 0:
                 return f"I do not have a verified forecast for {result.farm_name} yet."
+            if result.stale:
+                return (
+                    f"I could not refresh the forecast for {result.farm_name}. The stored "
+                    f"forecast is stale, issued at {result.freshness_at.isoformat()}, and "
+                    "must not be treated as current."
+                )
             return (
                 f"I found a verified forecast for {count} upcoming day(s) near {result.farm_name}."
             )
         if result.intent == "RAINFALL":
             if result.rainfall_mm is None:
                 return f"I do not have a verified rainfall reading for {result.farm_name} yet."
+            if result.stale:
+                return (
+                    f"I could not refresh rainfall data for {result.farm_name}. The stored "
+                    f"reading is stale, observed at {result.freshness_at.isoformat()}, and "
+                    "must not be treated as current."
+                )
             return (
                 f"The latest verified rainfall reading for {result.farm_name} is "
                 f"{result.rainfall_mm} mm."
