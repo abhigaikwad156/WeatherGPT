@@ -3,7 +3,7 @@
 import json
 import logging
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import UUID
 
 from sqlalchemy import select
@@ -113,8 +113,6 @@ AGENT_RESPONSE_SCHEMA: dict[str, object] = {
         "summary": {"type": "string"},
         "tasks": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 20,
             "items": {
                 "type": "object",
                 "required": [
@@ -124,18 +122,16 @@ AGENT_RESPONSE_SCHEMA: dict[str, object] = {
                     "suggested_date",
                     "frequency",
                     "priority",
-                    "source_supported",
-                    "source_ids",
                 ],
                 "properties": {
                     "name": {"type": "string"},
                     "description": {"type": "string"},
                     "reason": {"type": "string"},
-                    "suggested_date": {"type": "string", "format": "date"},
+                    "suggested_date": {"type": "string"},
                     "frequency": {"type": "string"},
-                    "priority": {"type": "string", "enum": ["low", "medium", "high"]},
+                    "priority": {"type": "string"},
                     "source_supported": {"type": "boolean"},
-                    "source_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+                    "source_ids": {"type": "array", "items": {"type": "string"}},
                 },
             },
         },
@@ -348,6 +344,19 @@ class FarmingAgentService:
             session, user_id=user_id, farm=farm, weather_service=weather_service
         )
         existing_tasks = tools.get_existing_tasks({})
+        existing_task_keys: set[tuple[str, date]] = set()
+        raw_existing_tasks = existing_tasks.get("tasks")
+        if isinstance(raw_existing_tasks, list):
+            for existing_task in raw_existing_tasks:
+                if (
+                    not isinstance(existing_task, Mapping)
+                    or existing_task.get("status") != FarmingTaskStatus.PENDING.value
+                    or not isinstance(existing_task.get("name"), str)
+                    or not isinstance(existing_task.get("suggested_date"), str)
+                ):
+                    continue
+                existing_date = date.fromisoformat(existing_task["suggested_date"])
+                existing_task_keys.add((existing_task["name"].casefold(), existing_date))
         system_instruction = (
             "You are WeatherGPT's farming planning agent. Use the supplied farm, crop, "
             "weather, existing-task, and RAG context as facts. Do not request tools or "
@@ -378,30 +387,12 @@ class FarmingAgentService:
             response_schema=AGENT_RESPONSE_SCHEMA,
         )
         try:
-            proposal_summary = output.get(
-                "summary",
-                output.get("plan_summary", output.get("planning_acknowledgment")),
-            )
-            if not isinstance(proposal_summary, str) or not proposal_summary.strip():
-                proposal_summary = "Agent-generated farming plan for the selected farm."
-            raw_tasks = output.get(
-                "tasks",
-                output.get("proposed_tasks", output.get("tasks_to_create")),
-            )
-            if isinstance(raw_tasks, list):
-                normalized_tasks = []
-                for raw_task in raw_tasks:
-                    if not isinstance(raw_task, Mapping):
-                        normalized_tasks.append(raw_task)
-                        continue
-                    normalized_task = dict(raw_task)
-                    if "reason" not in normalized_task and "reasoning" in normalized_task:
-                        normalized_task["reason"] = normalized_task.pop("reasoning")
-                    normalized_tasks.append(normalized_task)
-            else:
-                normalized_tasks = raw_tasks
             proposal = FarmingAgentApproval.model_validate(
-                {"farm_id": farm.id, "summary": proposal_summary, "tasks": normalized_tasks}
+                {
+                    "farm_id": farm.id,
+                    "summary": output.get("summary"),
+                    "tasks": output.get("tasks"),
+                }
             )
             generated = GeneratedFarmingSchedule.model_validate(
                 {
@@ -414,7 +405,8 @@ class FarmingAgentService:
                 available_source_ids={
                     str(item["source_id"]) for item in source_documents if item.get("source_id")
                 },
-                today=datetime.now(UTC).date(),
+                existing_task_keys=existing_task_keys,
+                today=today,
             )
         except (KeyError, TypeError, ValueError) as error:
             logger.exception("Farming agent proposal validation failed")

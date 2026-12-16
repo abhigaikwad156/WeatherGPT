@@ -45,6 +45,7 @@ def validate_generated_schedule(
     *,
     available_source_ids: set[str],
     today: date,
+    existing_task_keys: set[tuple[str, date]] | None = None,
 ) -> GeneratedFarmingSchedule:
     """Validate Gemini JSON and reject unsafe or fabricated source claims."""
     try:
@@ -53,11 +54,20 @@ def validate_generated_schedule(
         raise InvalidGeneratedScheduleError("Gemini returned an invalid schedule.") from error
 
     latest_date = today + timedelta(days=365)
+    scheduled_task_keys: set[tuple[str, date]] = set()
     for task in schedule.tasks:
+        task_key = (task.name.casefold(), task.suggested_date)
         if task.suggested_date < today or task.suggested_date > latest_date:
             raise InvalidGeneratedScheduleError(
                 "Gemini suggested a task date outside the supported planning horizon."
             )
+        if task_key in scheduled_task_keys or (
+            existing_task_keys is not None and task_key in existing_task_keys
+        ):
+            raise InvalidGeneratedScheduleError(
+                "Gemini proposed a duplicate task that conflicts with the existing schedule."
+            )
+        scheduled_task_keys.add(task_key)
         if task.source_supported and not task.source_ids:
             raise InvalidGeneratedScheduleError(
                 "A source-supported task must include exact source IDs."

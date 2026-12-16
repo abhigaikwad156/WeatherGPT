@@ -96,6 +96,47 @@ def test_generated_schedule_rejects_exact_unsupported_quantity() -> None:
         )
 
 
+def test_generated_schedule_rejects_existing_or_duplicate_tasks() -> None:
+    payload = _generated_schedule().model_dump()
+    payload["tasks"].append(payload["tasks"][0].copy())
+
+    with pytest.raises(InvalidGeneratedScheduleError, match="duplicate task"):
+        validate_generated_schedule(
+            payload,
+            available_source_ids=set(),
+            today=date(2026, 12, 13),
+        )
+
+    payload["tasks"].pop()
+    with pytest.raises(InvalidGeneratedScheduleError, match="duplicate task"):
+        validate_generated_schedule(
+            payload,
+            available_source_ids=set(),
+            today=date(2026, 12, 13),
+            existing_task_keys={("inspect the field", date(2026, 12, 15))},
+        )
+
+
+def test_generated_schedule_keeps_date_validation_server_side() -> None:
+    payload = _generated_schedule().model_dump()
+    payload["tasks"][0]["suggested_date"] = "not-a-date"
+
+    with pytest.raises(InvalidGeneratedScheduleError, match="invalid schedule"):
+        validate_generated_schedule(
+            payload,
+            available_source_ids=set(),
+            today=date(2026, 12, 13),
+        )
+
+    payload["tasks"][0]["suggested_date"] = "2027-12-14"
+    with pytest.raises(InvalidGeneratedScheduleError, match="planning horizon"):
+        validate_generated_schedule(
+            payload,
+            available_source_ids=set(),
+            today=date(2026, 12, 13),
+        )
+
+
 def test_replace_schedule_updates_existing_schedule_without_duplicates() -> None:
     user_id = uuid4()
     farm = _farm(user_id)

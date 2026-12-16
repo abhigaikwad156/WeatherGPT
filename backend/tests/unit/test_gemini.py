@@ -5,6 +5,7 @@ import pytest
 
 from app.conversation.gemini import GeminiChatService, GeminiConfigurationError, GeminiResponseError
 from app.core.config import Settings
+from app.services.farming_agent import AGENT_RESPONSE_SCHEMA
 
 
 def test_gemini_response_uses_key_and_returns_generated_text() -> None:
@@ -226,12 +227,10 @@ def test_gemini_tool_agent_executes_multiple_tools_and_returns_final_json() -> N
 
 
 def test_gemini_generate_json_uses_response_schema() -> None:
-    schema = {"type": "object", "required": ["summary"]}
-
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         assert payload["generationConfig"]["responseMimeType"] == "application/json"
-        assert payload["generationConfig"]["responseSchema"] == schema
+        assert payload["generationConfig"]["responseSchema"] == AGENT_RESPONSE_SCHEMA
         assert "tools" not in payload
         return httpx.Response(
             200,
@@ -244,7 +243,9 @@ def test_gemini_generate_json_uses_response_schema() -> None:
     )
 
     assert service.generate_json(
-        system_instruction="Return a plan.", prompt="Plan this farm.", response_schema=schema
+        system_instruction="Return a plan.",
+        prompt="Plan this farm.",
+        response_schema=AGENT_RESPONSE_SCHEMA,
     ) == {"summary": "Plan"}
 
 
