@@ -67,10 +67,40 @@ class Settings(BaseSettings):
             "www.icar.gov.in",
             "agritech.tnau.ac.in",
             "www.agritech.tnau.ac.in",
-            "mpkv.ac.in"
+            "mausam.imd.gov.in",
+            "krishi.maharashtra.gov.in",
+            "vsisugar.com",
+            "sugarcane.res.in",
+            "databases.nbair.res.in",
+            "imdagrimet.gov.in",
         ]
     )
     rag_web_max_download_bytes: int = Field(default=20 * 1024 * 1024, gt=0)
+    rag_discovery_index_urls: list[str] = Field(
+        default_factory=lambda: [
+            "https://vsisugar.com/",
+            "https://vsisugar.com/agronomy/",
+            "https://vsisugar.com/soil_science/",
+            "https://vsisugar.com/entomology/",
+            "https://vsisugar.com/plant_pathology/",
+            "https://vsisugar.com/research_development/sugarcane_diseases.php",
+            "https://vsisugar.com/entomology/entomology_sugarcane_pests.php",
+            "https://mpkv.ac.in/",
+            "https://mpkv.ac.in/Home/AgroAdd",
+            "https://sugarcane.res.in/",
+            "https://sugarcane.res.in/?page_id=3318",
+            "https://databases.nbair.res.in/sugarcane/",
+            "https://imdagrimet.gov.in/",
+            "https://imdagrimet.gov.in/AGOperationalServicesToFarmers.php",
+            "https://krishi.maharashtra.gov.in/",
+            "https://agritech.tnau.ac.in/",
+            "https://agritech.tnau.ac.in/SSI/ssi_technology_eng.html",
+        ]
+    )
+    rag_discovery_max_documents: int = Field(default=30, gt=0, le=100)
+    rag_discovery_max_document_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
+    rag_discovery_max_index_pages: int = Field(default=20, gt=0, le=100)
+    rag_discovery_state_path: Path = Path(".rag-ingestion-state.sqlite3")
     agricultural_thresholds_path: Path | None = None
 
     @field_validator("cors_origins")

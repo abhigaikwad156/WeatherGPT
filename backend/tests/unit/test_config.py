@@ -92,6 +92,36 @@ def test_settings_uses_a_relevance_threshold_for_rag() -> None:
     assert Settings(jwt_secret_key="x" * 32).rag_minimum_score == 0.55
 
 
+def test_settings_configure_bounded_rag_document_discovery() -> None:
+    settings = Settings(
+        rag_discovery_max_documents=4,
+        rag_discovery_max_document_bytes=2 * 1024 * 1024,
+        rag_discovery_index_urls=["https://krishi.maharashtra.gov.in/"],
+    )
+
+    assert settings.rag_discovery_max_documents == 4
+    assert settings.rag_discovery_max_document_bytes == 2 * 1024 * 1024
+    assert settings.rag_discovery_index_urls == ["https://krishi.maharashtra.gov.in/"]
+    assert "mausam.imd.gov.in" in settings.rag_trusted_domains
+
+
+def test_default_discovery_configuration_includes_requested_institutions() -> None:
+    settings = Settings()
+
+    assert settings.rag_discovery_max_documents == 30
+    assert settings.rag_discovery_max_document_bytes == 5 * 1024 * 1024
+    assert {
+        "vsisugar.com",
+        "mpkv.ac.in",
+        "sugarcane.res.in",
+        "databases.nbair.res.in",
+        "imdagrimet.gov.in",
+    }.issubset(settings.rag_trusted_domains)
+    assert "https://imdagrimet.gov.in/AGOperationalServicesToFarmers.php" in (
+        settings.rag_discovery_index_urls
+    )
+
+
 @pytest.mark.parametrize("scheme", ("postgres://", "postgresql://"))
 def test_settings_uses_installed_psycopg_driver(scheme: str) -> None:
     settings = Settings(

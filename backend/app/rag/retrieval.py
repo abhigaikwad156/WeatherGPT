@@ -4,9 +4,21 @@ import logging
 
 from app.rag.embeddings import EmbeddingProvider
 from app.rag.repository import ChunkRepository
-from app.rag.types import RetrievalFilter, RetrievedChunk
+from app.rag.types import RetrievalFilter, RetrievedChunk, SourceMetadata
 
 logger = logging.getLogger(__name__)
+
+
+def _regional_applicability(metadata: SourceMetadata) -> str:
+    region = metadata.extra.get("regional_applicability")
+    if isinstance(region, str) and region.strip() and region.casefold() not in {
+        "unknown",
+        "unverified",
+    }:
+        return region
+    if metadata.publisher == "Tamil Nadu Agricultural University":
+        return "Tamil Nadu guidance; applicability outside Tamil Nadu is unverified"
+    return "Unknown"
 
 
 class RetrievalService:
@@ -77,6 +89,10 @@ class RetrievalService:
                     "publication_date": result.chunk.metadata.publication_date,
                     "document_type": result.chunk.metadata.document_type,
                     "language": result.chunk.metadata.language,
+                    "regional_applicability": _regional_applicability(result.chunk.metadata),
+                    "source_verification_status": result.chunk.metadata.extra.get(
+                        "source_verification_status", "unspecified"
+                    ),
                 },
             }
             for result in results
@@ -97,6 +113,10 @@ class RetrievalService:
                     "title": metadata.title,
                     "publisher": metadata.publisher,
                     "source_uri": metadata.source_uri,
+                    "regional_applicability": _regional_applicability(metadata),
+                    "source_verification_status": metadata.extra.get(
+                        "source_verification_status", "unspecified"
+                    ),
                 }
             )
         return documents

@@ -3,9 +3,11 @@
 ## Purpose
 
 WeatherGPT's agricultural knowledge layer retrieves guidance from explicitly trusted
-documents before any LLM explanation. Its operator-only ingestion CLI can fetch documents
-only from an explicit HTTPS host allowlist; it does not browse arbitrary pages or treat
-random online content as authoritative.
+documents before any LLM explanation. Its operator-only ingestion CLI fetches documents
+only from an exact HTTPS host allowlist; it does not browse arbitrary pages or treat
+random online content as authoritative. A separate discovery workflow inspects configured
+institutional index pages and writes untrusted candidates for review; discovery never
+approves or ingests documents.
 
 Supported document categories include crop cultivation guides, government advisories,
 weather guidance, disaster preparedness, irrigation guidance, and spraying guidance.
@@ -47,7 +49,9 @@ Ingestion requires both `metadata.trusted == true` and an exact publisher match 
 PDF/HTML content type and format, and a response within `RAG_WEB_MAX_DOWNLOAD_BYTES`.
 Redirects are revalidated before the next request. The downloader does not use ambient
 proxy settings. Operators must supply the publisher, title, publication date, language,
-document type, and source identifier; the original URL is retained as provenance.
+document type, and source identifier; the original URL is retained as provenance. Content
+SHA-256 is kept in existing chunk metadata so identical content is not ingested again under
+another URL.
 
 ## PostgreSQL and pgvector
 
@@ -98,6 +102,83 @@ The CLI emits a JSON status with extracted-text length, chunk count, embedding c
 storage result. A repeated URL source ID is skipped without replacing existing chunks.
 Reusing a source ID with a local file retains the previous replacement behavior. Ingestion
 and query paths use the same embedding model configuration.
+
+## Automated document discovery
+
+Discovery is limited to the exact domains in `RAG_TRUSTED_DOMAINS`. Defaults include ICAR,
+TNAU, MPKV, the India Meteorological Department's `mausam.imd.gov.in` and `imdagrimet.gov.in`,
+the Maharashtra Agriculture Department's `krishi.maharashtra.gov.in`, Vasantdada Sugar
+Institute's `vsisugar.com`, ICAR-Sugarcane Breeding Institute's `sugarcane.res.in`, and
+ICAR-NBAIR's `databases.nbair.res.in`. Add other domains only after verifying and explicitly
+allowlisting them. Publisher names remain a separate exact allowlist; a permitted domain
+alone does not trust a publisher.
+
+The configured indexes cover Vasantdada Sugar Institute (VSI) agronomy, soil, pests and
+diseases; ICAR-Sugarcane Breeding Institute publications; ICAR-NBAIR's sugarcane database;
+MPKV's agro-advisory page; IMD Agromet; Maharashtra Agriculture Department; and TNAU's
+Sustainable Sugarcane Initiative. Known institutional domains map to exact publisher names,
+but each candidate still requires `metadata_verified` and `approved` review. Scope hints
+distinguish Maharashtra and Tamil Nadu institutions from national sources; they are not
+regional-applicability claims. Confirm each document's applicability before labeling it
+Maharashtra-specific.
+
+Set `RAG_DISCOVERY_INDEX_URLS` to a JSON array of trusted HTML index pages (for example,
+`["https://krishi.maharashtra.gov.in/","https://mausam.imd.gov.in/"]`). Prefer focused
+institutional index pages for sugarcane cultivation, pests/diseases, irrigation, soil, or
+agrometeorological advisories. Discovery checks direct PDF/HTML links, extracts text locally,
+filters for sugarcane plus an agricultural topic, rejects invalid/empty/oversized files and
+PDFs over 10 pages, and prioritizes smaller documents. It does not recursively crawl websites
+or ingest the results. Dynamic PHP detail endpoints are not treated as documents.
+
+From `backend/`, run discovery and write a review manifest:
+
+```powershell
+python -m app.rag.discovery_cli discover --manifest .\rag-discovery-candidates.json
+```
+
+Inspect each candidate's title, source URL, publication date (when present), publisher,
+language, document type, and regional applicability. Confirm these details from the source,
+then fill the publisher and other missing fields, set `metadata_verified` and `approved` to
+`true`, and set regional applicability only when the document supports it. A blank publication
+date is allowed when the source provides none. Do not label a source Maharashtra-specific
+unless its contents establish that applicability. The review gate also requires an exact
+publisher allowlist match, a verified region, the discovered content hash, and a trusted
+HTTPS host.
+
+Ingest only those reviewed entries:
+
+```powershell
+python -m app.rag.discovery_cli ingest --manifest .\rag-discovery-candidates.json
+```
+
+For an explicitly authorized bulk import of unverified candidates, use
+`--allow-unverified-candidates`. This bypasses approval, metadata-verification, region, and
+pesticide-validity review gates only; the exact publisher/domain allowlists, safe downloader,
+and discovered content-hash check still apply. Missing dates stay null, unknown regions are
+stored as `Unknown`, and TNAU sources are labeled as Tamil Nadu guidance. Source metadata is
+marked `unverified`. Pesticide-related source text remains available to retrieval; this
+workflow does not verify whether pesticide recommendations are current, registered, or
+appropriate. Treat retrieved chemical and treatment information as source material, not as
+current application advice, and verify it against current authoritative guidance. No database
+migration is needed.
+
+`RAG_DISCOVERY_MAX_DOCUMENTS` (default 30), `RAG_DISCOVERY_MAX_DOCUMENT_BYTES` (default
+5 MiB), and `RAG_DISCOVERY_MAX_INDEX_PAGES` bound each run; the CLI accepts corresponding
+`--max-documents`, `--max-document-bytes`, and `--max-index-pages` overrides for discovery.
+Ingestion can be capped with `--max-documents`. The default SQLite sidecar
+`.rag-ingestion-state.sqlite3` tracks statuses and errors, skips completed candidates on
+rerun, and retries interrupted/failed work. It is not a production schema migration. If the
+downloaded content differs from the reviewed content hash, ingestion is rejected and the
+candidate must be rediscovered and reviewed again. Citations keep the reviewed title,
+publisher, source URL, optional date, language, document type, and regional applicability.
+Discovery flags pesticide/chemical-related content; the review manifest must explicitly
+record current validity verification before such a candidate can be approved for ingestion.
+This workflow cannot independently determine whether an older pesticide recommendation is
+still registered or appropriate, so do not mark it verified without checking current
+authoritative guidance. IMD district advisories are included only when directly linked and accessible through
+configured trusted pages. The supplied `AGOperationalServicesToFarmers.php` endpoint returned
+an authorization response during inspection; district-level advisories may need another
+accessible public index to be discovered.
 
 ## LLM boundary
 

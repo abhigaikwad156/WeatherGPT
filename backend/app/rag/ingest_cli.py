@@ -1,9 +1,11 @@
 """Operator CLI for ingesting trusted agricultural guidance into pgvector."""
 
 import argparse
+import hashlib
 import json
 import mimetypes
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -96,6 +98,7 @@ def ingest_source(
     http_client: httpx.Client | None = None,
     resolver: Callable[[str, int], Iterable[str]] | None = None,
     embedding_provider: EmbeddingProvider | None = None,
+    expected_content_sha256: str | None = None,
 ) -> dict[str, object]:
     """Ingest one local or remote source, leaving duplicate content untouched."""
     base_report: dict[str, object] = {
@@ -117,14 +120,15 @@ def ingest_source(
             raise ValueError(
                 f"source ID {metadata.source_id!r} already exists with different provenance"
             )
-        return {
-            "status": "skipped_duplicate",
-            **base_report,
-            "extracted_text_length": None,
-            "chunk_count": 0,
-            "embeddings_stored": 0,
-            "storage": "unchanged",
-        }
+        if expected_content_sha256 is None:
+            return {
+                "status": "skipped_duplicate",
+                **base_report,
+                "extracted_text_length": None,
+                "chunk_count": 0,
+                "embeddings_stored": 0,
+                "storage": "unchanged",
+            }
 
     if is_url:
         if metadata.source_uri != source:
@@ -152,6 +156,27 @@ def ingest_source(
         content = source_path.read_bytes()
 
     extracted_text = extract_text(content, mime_type)
+    content_sha256 = hashlib.sha256(content).hexdigest()
+    if expected_content_sha256 and content_sha256 != expected_content_sha256:
+        raise ValueError(
+            "Document content changed after discovery; rediscover and review it before ingestion"
+        )
+    if repository.has_content_hash(content_sha256):
+        return {
+            "status": "skipped_duplicate",
+            **base_report,
+            "extracted_text_length": len(extracted_text),
+            "chunk_count": 0,
+            "embeddings_stored": 0,
+            "storage": "unchanged",
+        }
+    metadata = replace(
+        metadata,
+        extra={
+            **metadata.extra,
+            "content_sha256": content_sha256,
+        },
+    )
     provider = embedding_provider or GeminiEmbeddingProvider(
         embedding_api_key,
         embedding_model,

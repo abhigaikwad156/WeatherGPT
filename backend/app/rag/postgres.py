@@ -89,6 +89,23 @@ class PgVectorChunkRepository(ChunkRepository):
                 {"source_id": source_id},
             ).scalar_one_or_none()
 
+    def has_content_hash(self, content_hash: str) -> bool:
+        with self.engine.connect() as connection:
+            return bool(
+                connection.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM agricultural_document_chunks
+                            WHERE metadata -> 'extra' ->> 'content_sha256' = :content_hash
+                        )
+                        """
+                    ),
+                    {"content_hash": content_hash},
+                ).scalar_one()
+            )
+
     def search(
         self, embedding: tuple[float, ...], limit: int, filters: RetrievalFilter | None = None
     ) -> list[RetrievedChunk]:

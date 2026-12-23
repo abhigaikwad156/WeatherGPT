@@ -38,6 +38,9 @@ class ChunkRepository:
     def source_uri_for_id(self, source_id: str) -> str | None:
         raise NotImplementedError
 
+    def has_content_hash(self, content_hash: str) -> bool:
+        raise NotImplementedError
+
     def search(
         self, embedding: tuple[float, ...], limit: int, filters: RetrievalFilter | None = None
     ) -> list[RetrievedChunk]:
@@ -70,6 +73,11 @@ class InMemoryChunkRepository(ChunkRepository):
                 if chunk.metadata.source_id == source_id
             ),
             None,
+        )
+
+    def has_content_hash(self, content_hash: str) -> bool:
+        return any(
+            chunk.metadata.extra.get("content_sha256") == content_hash for chunk in self.chunks
         )
 
     def search(

@@ -741,6 +741,29 @@ def test_retrieval_filters_metadata_and_returns_source_context() -> None:
     assert context[0]["source"]["publisher"] == "Agriculture Department"
 
 
+def test_retrieval_labels_tnau_sources_as_tamil_nadu_guidance() -> None:
+    repository = InMemoryChunkRepository()
+    DocumentIngestionService(
+        repository, HashEmbeddingProvider(), {"Tamil Nadu Agricultural University"}
+    ).ingest(
+        b"Sugarcane irrigation practices in Tamil Nadu.",
+        "text/plain",
+        metadata(
+            source_id="tnau-guide",
+            publisher="Tamil Nadu Agricultural University",
+        ),
+    )
+
+    results = RetrievalService(repository, HashEmbeddingProvider()).retrieve(
+        "sugarcane irrigation practices"
+    )
+
+    assert results
+    assert RetrievalService.context(results)[0]["source"]["regional_applicability"] == (
+        "Tamil Nadu guidance; applicability outside Tamil Nadu is unverified"
+    )
+
+
 def test_retrieval_isolates_embeddings_by_provider_and_model() -> None:
     from uuid import uuid4
 
@@ -842,6 +865,21 @@ def test_pgvector_search_filters_by_embedding_provider_and_model() -> None:
     assert parameters["embedding_model"] == "text-embedding-v4"
 
 
+def test_pgvector_vector_and_text_search_do_not_filter_quarantine_metadata() -> None:
+    engine = MagicMock()
+    connection = engine.connect.return_value.__enter__.return_value
+    connection.execute.return_value.mappings.return_value.all.return_value = []
+    repository = PgVectorChunkRepository(engine)
+
+    repository.search((0.0,) * 1536, 5)
+    repository.search_text("sugarcane disease", 5)
+
+    vector_query = str(connection.execute.call_args_list[1].args[0])
+    text_query = str(connection.execute.call_args_list[2].args[0])
+    assert "retrieval_quarantined" not in vector_query
+    assert "retrieval_quarantined" not in text_query
+
+
 def test_lexical_fallback_requires_topic_and_crop_overlap() -> None:
     repository = InMemoryChunkRepository()
     DocumentIngestionService(
@@ -929,6 +967,8 @@ def test_source_documents_deduplicates_chunks_and_returns_empty_for_no_results()
             "title": "Irrigation guide",
             "publisher": "Agriculture Department",
             "source_uri": "https://example.org/guide",
+            "regional_applicability": "Unknown",
+            "source_verification_status": "unspecified",
         }
     ]
     assert RetrievalService.source_documents([]) == []
