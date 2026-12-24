@@ -85,21 +85,17 @@ def _valid_output() -> dict[str, object]:
     }
 
 
-def test_planner_schema_keeps_only_essential_generation_constraints() -> None:
+def test_planner_schema_matches_approval_model_constraints() -> None:
     schema = farming_agent.AGENT_RESPONSE_SCHEMA
+    summary_schema = schema["properties"]["summary"]
     task_schema = schema["properties"]["tasks"]["items"]
+    tasks_schema = schema["properties"]["tasks"]
+    properties = task_schema["properties"]
 
-    def assert_no_complex_constraints(value: object) -> None:
-        if isinstance(value, dict):
-            assert not {"minItems", "maxItems", "format", "enum"}.intersection(value)
-            for nested in value.values():
-                assert_no_complex_constraints(nested)
-        elif isinstance(value, list):
-            for nested in value:
-                assert_no_complex_constraints(nested)
-
-    assert_no_complex_constraints(schema)
     assert schema["required"] == ["summary", "tasks"]
+    assert summary_schema == {"type": "string", "minLength": 10, "maxLength": 500}
+    assert tasks_schema["minItems"] == 1
+    assert tasks_schema["maxItems"] == 20
     assert task_schema["required"] == [
         "name",
         "description",
@@ -108,7 +104,29 @@ def test_planner_schema_keeps_only_essential_generation_constraints() -> None:
         "frequency",
         "priority",
     ]
-    assert {"source_supported", "source_ids"}.issubset(task_schema["properties"])
+    assert properties["name"] == {"type": "string", "minLength": 3, "maxLength": 120}
+    assert properties["description"] == {
+        "type": "string",
+        "minLength": 10,
+        "maxLength": 1_000,
+    }
+    assert properties["reason"] == {"type": "string", "minLength": 10, "maxLength": 500}
+    assert properties["suggested_date"] == {"type": "string", "format": "date"}
+    assert properties["frequency"] == {"type": "string", "minLength": 3, "maxLength": 80}
+    assert properties["priority"] == {
+        "type": "string",
+        "enum": ["low", "medium", "high"],
+    }
+    assert properties["source_supported"] == {"type": "boolean"}
+    assert properties["source_ids"] == {
+        "type": "array",
+        "maxItems": 5,
+        "items": {"type": "string"},
+    }
+    assert "source_supported" not in task_schema["required"]
+    assert "source_ids" not in task_schema["required"]
+    assert "nullable" not in properties["source_supported"]
+    assert "nullable" not in properties["source_ids"]
 
 
 def test_planner_supplies_context_and_generates_proposal_in_one_call(monkeypatch) -> None:
@@ -123,6 +141,16 @@ def test_planner_supplies_context_and_generates_proposal_in_one_call(monkeypatch
     assert "Retrieved source documents" not in prompt
     assert result.iterations == 1
     assert result.tasks[0].source_ids == ["source-1"]
+
+
+@pytest.mark.parametrize("priority", ["low", "medium", "high"])
+def test_planner_accepts_each_supported_priority(monkeypatch, priority: str) -> None:
+    output = _valid_output()
+    output["tasks"][0]["priority"] = priority
+
+    _, result = _plan_with_output(monkeypatch, output)
+
+    assert result.tasks[0].priority == priority
 
 
 def test_planner_defaults_omitted_source_metadata_to_unverified(monkeypatch) -> None:
@@ -142,6 +170,16 @@ def test_planner_defaults_omitted_source_metadata_to_unverified(monkeypatch) -> 
         {"tasks": _valid_output()["tasks"]},
         {"summary": "A practical plan", "tasks": [{}]},
         {"summary": "A practical plan", "tasks": []},
+        {
+            "summary": "A practical plan",
+            "tasks": [
+                {
+                    key: value
+                    for key, value in _valid_output()["tasks"][0].items()
+                    if key != "reason"
+                }
+            ],
+        },
     ],
 )
 def test_planner_rejects_malformed_or_incomplete_model_output(monkeypatch, output) -> None:
@@ -150,17 +188,50 @@ def test_planner_rejects_malformed_or_incomplete_model_output(monkeypatch, outpu
 
 
 @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("summary", None),
+            ("name", None),
+            ("source_supported", None),
+            ("source_ids", None),
+        ],
+)
+def test_planner_rejects_explicit_nulls(monkeypatch, field: str, value: object) -> None:
+        output = _valid_output()
+        if field == "summary":
+            output[field] = value
+        else:
+            output["tasks"][0][field] = value
+
+        with pytest.raises(ValueError, match="invalid farming agent proposal"):
+            _plan_with_output(monkeypatch, output)
+
+
+@pytest.mark.parametrize(
     ("field", "value"),
     [
         ("priority", "urgent"),
         ("frequency", "x" * 81),
+        ("suggested_date", "not-a-date"),
     ],
 )
-def test_planner_keeps_task_field_validation_server_side(
+def test_planner_rejects_invalid_task_fields(
     monkeypatch, field: str, value: str
 ) -> None:
     output = _valid_output()
     output["tasks"][0][field] = value
+
+    with pytest.raises(ValueError, match="invalid farming agent proposal"):
+        _plan_with_output(monkeypatch, output)
+
+
+def test_planner_rejects_more_than_twenty_tasks(monkeypatch) -> None:
+    output = _valid_output()
+    task = output["tasks"][0]
+    output["tasks"] = [
+        {**task, "name": f"Inspect field {index:02d}"}
+        for index in range(21)
+    ]
 
     with pytest.raises(ValueError, match="invalid farming agent proposal"):
         _plan_with_output(monkeypatch, output)
