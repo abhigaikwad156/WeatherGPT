@@ -1,4 +1,5 @@
-from datetime import UTC, datetime
+import logging
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ from app.domain.models import Farm
 from app.services.farming_agent import FarmingAgentService
 
 
-def _plan_with_output(monkeypatch, output: object):
+def _plan_with_output(monkeypatch, output: object, existing_tasks: object = None):
     farm = Farm(
         id=uuid4(),
         owner_id=uuid4(),
@@ -43,7 +44,9 @@ def _plan_with_output(monkeypatch, output: object):
             return None
 
         def get_existing_tasks(self, _arguments):
-            return {"tasks": [{"name": "Irrigate", "status": "pending"}]}
+            if existing_tasks is None:
+                return {"tasks": [{"name": "Irrigate", "status": "pending"}]}
+            return existing_tasks
 
     monkeypatch.setattr(farming_agent, "FarmingAgentTools", Tools)
 
@@ -139,6 +142,9 @@ def test_planner_supplies_context_and_generates_proposal_in_one_call(monkeypatch
 
     assert len(gemini.calls) == 1
     assert gemini.calls[0]["response_schema"] is farming_agent.AGENT_RESPONSE_SCHEMA
+    instruction = gemini.calls[0]["system_instruction"]
+    assert "Do not include quantities with units" in instruction
+    assert "Use source_ids for source references" in instruction
     prompt = gemini.calls[0]["prompt"]
     assert '"temperature_celsius":24' in prompt
     assert '"source_id":"source-1"' in prompt
@@ -230,6 +236,62 @@ def test_planner_rejects_invalid_task_fields(
         _plan_with_output(monkeypatch, output)
 
 
+def test_planner_logs_exact_validation_failure_without_input_values(
+    monkeypatch, caplog
+) -> None:
+    output = _valid_output()
+    output["tasks"][0]["priority"] = "urgent"
+    caplog.set_level(logging.WARNING, logger="app.services.farming_agent")
+
+    with pytest.raises(ValueError, match="invalid farming agent proposal"):
+        _plan_with_output(monkeypatch, output)
+
+    assert "phase=approval" in caplog.text
+    assert "tasks.0.priority" in caplog.text
+    assert "literal_error" in caplog.text
+    assert "'urgent'" not in caplog.text
+    assert "Owned farm" not in caplog.text
+
+
+def test_planner_logs_exact_downstream_schedule_failure(monkeypatch, caplog) -> None:
+    output = _valid_output()
+    output["tasks"][0]["suggested_date"] = (
+        datetime.now(UTC).date() + timedelta(days=366)
+    ).isoformat()
+    caplog.set_level(logging.WARNING, logger="app.services.farming_agent")
+
+    with pytest.raises(ValueError, match="invalid farming agent proposal"):
+        _plan_with_output(monkeypatch, output)
+
+    assert "Farming agent downstream schedule validation failed" in caplog.text
+    assert "outside the supported planning horizon" in caplog.text
+    assert "Owned farm" not in caplog.text
+
+
+def test_planner_logs_invalid_existing_task_date_without_date_value(
+    monkeypatch, caplog
+) -> None:
+    caplog.set_level(logging.WARNING, logger="app.services.farming_agent")
+
+    with pytest.raises(ValueError, match="Invalid isoformat string"):
+        _plan_with_output(
+            monkeypatch,
+            _valid_output(),
+            existing_tasks={
+                "tasks": [
+                    {
+                        "name": "Irrigate",
+                        "status": "pending",
+                        "suggested_date": "private-invalid-date",
+                    }
+                ]
+            },
+        )
+
+    assert "Farming agent existing task context date invalid" in caplog.text
+    assert "private-invalid-date" not in caplog.text
+
+
 def test_planner_rejects_more_than_twenty_tasks(monkeypatch) -> None:
     output = _valid_output()
     task = output["tasks"][0]
@@ -237,6 +299,14 @@ def test_planner_rejects_more_than_twenty_tasks(monkeypatch) -> None:
         {**task, "name": f"Inspect field {index:02d}"}
         for index in range(21)
     ]
+
+    with pytest.raises(ValueError, match="invalid farming agent proposal"):
+        _plan_with_output(monkeypatch, output)
+
+
+def test_planner_rejects_unsupported_quantity_in_task_reason(monkeypatch) -> None:
+    output = _valid_output()
+    output["tasks"][0]["reason"] = "Apply 5 kg because the field requires it."
 
     with pytest.raises(ValueError, match="invalid farming agent proposal"):
         _plan_with_output(monkeypatch, output)

@@ -62,10 +62,6 @@ class GeminiChatService:
         )
         try:
             response_payload = self._generate_with_retries(payload)
-            text = self._response_text(response_payload)
-            if not text:
-                raise GeminiResponseError("Gemini returned no JSON response.")
-            parsed = self._parse_json_object(text)
         except httpx.HTTPStatusError as error:
             raise GeminiResponseError(self._http_error_message(error)) from error
         except httpx.TimeoutException as error:
@@ -74,9 +70,34 @@ class GeminiChatService:
             ) from error
         except httpx.HTTPError as error:
             raise GeminiResponseError("Could not connect to Gemini.") from error
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+        except (KeyError, TypeError, ValueError) as error:
+            logger.warning(
+                "Gemini JSON response envelope invalid error_type=%s",
+                type(error).__name__,
+            )
+            raise GeminiResponseError("Gemini returned invalid JSON.") from error
+
+        self._log_json_response_metadata(response_payload)
+        text = self._response_text(response_payload)
+        if not text:
+            logger.warning("Gemini JSON response text empty=true")
+            raise GeminiResponseError("Gemini returned no JSON response.")
+        logger.info("Gemini JSON response text empty=false length_chars=%d", len(text))
+        try:
+            parsed = self._parse_json_object(text)
+        except json.JSONDecodeError as error:
+            logger.warning(
+                "Gemini JSON parsing failed text_length_chars=%d line=%d column=%d",
+                len(text),
+                error.lineno,
+                error.colno,
+            )
             raise GeminiResponseError("Gemini returned invalid JSON.") from error
         if not isinstance(parsed, Mapping):
+            logger.warning(
+                "Gemini JSON root is not an object parsed_type=%s",
+                type(parsed).__name__,
+            )
             raise GeminiResponseError("Gemini response must be a JSON object.")
         return parsed
 
@@ -205,6 +226,7 @@ class GeminiChatService:
     def _generate(self, payload: Mapping[str, object]) -> Mapping[str, object]:
         started = time.perf_counter()
         status_code: int | str = "error"
+        request_id: str | None = None
         try:
             response = self.client.post(
                 self._endpoint.format(model=self.model),
@@ -212,6 +234,7 @@ class GeminiChatService:
                 json=payload,
             )
             status_code = response.status_code
+            request_id = self._request_id(response)
             response.raise_for_status()
             result = response.json()
             if not isinstance(result, Mapping):
@@ -219,8 +242,9 @@ class GeminiChatService:
             return result
         finally:
             logger.info(
-                "Gemini generation attempt status=%s duration_ms=%d",
+                "Gemini generation attempt http_status=%s request_id=%s duration_ms=%d",
                 status_code,
+                request_id,
                 round((time.perf_counter() - started) * 1000),
             )
 
@@ -231,6 +255,15 @@ class GeminiChatService:
                 return self._generate(payload)
             except httpx.HTTPStatusError as error:
                 last_error = error
+                error_metadata = self._http_error_metadata(error.response)
+                logger.warning(
+                    "Gemini HTTP error http_status=%d request_id=%s "
+                    "provider_error_code=%s provider_error_status=%s",
+                    error.response.status_code,
+                    self._request_id(error.response),
+                    error_metadata["code"],
+                    error_metadata["status"],
+                )
                 retryable_statuses = {500, 502, 503, 504}
                 if self.retry_quota_errors:
                     retryable_statuses.add(429)
@@ -458,3 +491,91 @@ class GeminiChatService:
             return None
         finish_reason = candidate.get("finishReason")
         return finish_reason if isinstance(finish_reason, str) else None
+
+    def _log_json_response_metadata(self, payload: Mapping[str, object]) -> None:
+        candidates = payload.get("candidates")
+        candidate_list = candidates if isinstance(candidates, list) else []
+        finish_reasons = [
+            self._safe_metadata_string(candidate.get("finishReason"))
+            if isinstance(candidate, Mapping)
+            else None
+            for candidate in candidate_list
+        ]
+        candidate_safety_ratings = [
+            [
+                safe_rating
+                for rating in candidate.get("safetyRatings", [])
+                if isinstance(rating, Mapping)
+                if (safe_rating := self._safe_safety_rating(rating)) is not None
+            ]
+            if isinstance(candidate, Mapping)
+            and isinstance(candidate.get("safetyRatings"), list)
+            else []
+            for candidate in candidate_list
+        ]
+        prompt_feedback = payload.get("promptFeedback")
+        block_reason = None
+        prompt_safety_ratings: list[dict[str, object]] = []
+        if isinstance(prompt_feedback, Mapping):
+            block_reason = self._safe_metadata_string(prompt_feedback.get("blockReason"))
+            ratings = prompt_feedback.get("safetyRatings")
+            if isinstance(ratings, list):
+                prompt_safety_ratings = [
+                    safe_rating
+                    for rating in ratings
+                    if isinstance(rating, Mapping)
+                    if (safe_rating := self._safe_safety_rating(rating)) is not None
+                ]
+        logger.info(
+            "Gemini JSON response metadata http_status=200 model=%s response_id=%s "
+            "model_version=%s candidate_count=%d finish_reasons=%s "
+            "candidate_safety_ratings=%s prompt_block_reason=%s prompt_safety_ratings=%s",
+            self.model,
+            self._safe_metadata_string(payload.get("responseId")),
+            self._safe_metadata_string(payload.get("modelVersion")),
+            len(candidate_list),
+            finish_reasons,
+            candidate_safety_ratings,
+            block_reason,
+            prompt_safety_ratings,
+        )
+
+    @staticmethod
+    def _safe_safety_rating(rating: Mapping[str, object]) -> dict[str, object] | None:
+        safe_rating: dict[str, object] = {}
+        for field in ("category", "probability"):
+            value = GeminiChatService._safe_metadata_string(rating.get(field))
+            if value is not None:
+                safe_rating[field] = value
+        blocked = rating.get("blocked")
+        if isinstance(blocked, bool):
+            safe_rating["blocked"] = blocked
+        return safe_rating or None
+
+    @staticmethod
+    def _safe_metadata_string(value: object) -> str | None:
+        return value[:100] if isinstance(value, str) else None
+
+    @staticmethod
+    def _request_id(response: httpx.Response) -> str | None:
+        for header in ("x-goog-request-id", "x-request-id"):
+            value = response.headers.get(header)
+            if value:
+                return value[:100]
+        return None
+
+    @staticmethod
+    def _http_error_metadata(response: httpx.Response) -> dict[str, int | str | None]:
+        try:
+            payload = response.json()
+        except ValueError:
+            return {"code": None, "status": None}
+        error = payload.get("error") if isinstance(payload, Mapping) else None
+        if not isinstance(error, Mapping):
+            return {"code": None, "status": None}
+        code = error.get("code")
+        status = GeminiChatService._safe_metadata_string(error.get("status"))
+        return {
+            "code": code if isinstance(code, int) else None,
+            "status": status,
+        }

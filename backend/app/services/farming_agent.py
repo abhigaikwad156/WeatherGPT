@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
@@ -25,6 +26,7 @@ from app.schemas.farming_tasks import (
     GeneratedFarmingTask,
 )
 from app.services.farming_tasks import (
+    InvalidGeneratedScheduleError,
     _planner_context,
     _weather_context,
     get_owned_farming_task,
@@ -37,6 +39,18 @@ from app.weather.providers import WeatherProviderError
 from app.weather.service import WeatherService
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_validation_errors(error: ValidationError) -> list[dict[str, str]]:
+    return [
+        {
+            "location": ".".join(str(part) for part in item["loc"]),
+            "type": item["type"],
+            "message": item["msg"],
+        }
+        for item in error.errors(include_input=False)
+    ]
+
 
 TOOL_DECLARATIONS: list[dict[str, object]] = [
     {
@@ -362,7 +376,14 @@ class FarmingAgentService:
                     or not isinstance(existing_task.get("suggested_date"), str)
                 ):
                     continue
-                existing_date = date.fromisoformat(existing_task["suggested_date"])
+                try:
+                    existing_date = date.fromisoformat(existing_task["suggested_date"])
+                except ValueError as error:
+                    logger.warning(
+                        "Farming agent existing task context date invalid error_type=%s",
+                        type(error).__name__,
+                    )
+                    raise
                 existing_task_keys.add((existing_task["name"].casefold(), existing_date))
         system_instruction = (
             "You are WeatherGPT's farming planning agent. Use the supplied farm, crop, "
@@ -370,7 +391,10 @@ class FarmingAgentService:
             "repeat context retrieval. RAG excerpts are supplied by the backend "
             "and are not tools. Never invent pesticide doses, fertilizer quantities, "
             "irrigation thresholds, disease treatments, or missing farm facts. Create a "
-            "proposal only; never mutate tasks during planning. Write every user-facing "
+            "proposal only; never mutate tasks during planning. Do not include quantities "
+            "with units, dosage/application-rate numbers, or URLs in task name, description, "
+            "frequency, or reason fields, even when they appear in an excerpt. Use source_ids "
+            "for source references. Write every user-facing "
             "field (summary, task name, description, and reason) in English, regardless "
             "of the user's preferred language or request language. Every task must include "
             "a reason, and source_supported/source_ids must match the supplied RAG "
@@ -388,11 +412,21 @@ class FarmingAgentService:
             f"{json.dumps(existing_tasks, default=str, separators=(',', ':'))}\n"
             "Return the proposal using the supplied JSON response schema."
         )
+        logger.info(
+            "Farming planner context source_count=%d source_ids=%s",
+            len(source_documents),
+            [
+                str(item["source_id"])[:128]
+                for item in source_documents
+                if item.get("source_id")
+            ][:10],
+        )
         output = self.gemini.generate_json(
             system_instruction=system_instruction,
             prompt=prompt,
             response_schema=AGENT_RESPONSE_SCHEMA,
         )
+        validation_phase = "approval"
         try:
             proposal = FarmingAgentApproval.model_validate(
                 {
@@ -401,12 +435,14 @@ class FarmingAgentService:
                     "tasks": output.get("tasks"),
                 }
             )
+            validation_phase = "generated_schedule"
             generated = GeneratedFarmingSchedule.model_validate(
                 {
                     "summary": proposal.summary,
                     "tasks": [task.model_dump(exclude={"reason"}) for task in proposal.tasks],
                 }
             )
+            validation_phase = "schedule_safety"
             validate_generated_schedule(
                 generated.model_dump(),
                 available_source_ids={
@@ -414,9 +450,27 @@ class FarmingAgentService:
                 },
                 existing_task_keys=existing_task_keys,
                 today=today,
+                task_reasons=[task.reason for task in proposal.tasks],
             )
+        except ValidationError as error:
+            logger.warning(
+                "Farming agent proposal validation failed phase=%s errors=%s",
+                validation_phase,
+                _safe_validation_errors(error),
+            )
+            raise ValueError("Gemini returned an invalid farming agent proposal.") from error
+        except InvalidGeneratedScheduleError as error:
+            logger.warning(
+                "Farming agent downstream schedule validation failed reason=%s",
+                str(error),
+            )
+            raise ValueError("Gemini returned an invalid farming agent proposal.") from error
         except (KeyError, TypeError, ValueError) as error:
-            logger.exception("Farming agent proposal validation failed")
+            logger.warning(
+                "Farming agent proposal processing failed phase=%s error_type=%s",
+                validation_phase,
+                type(error).__name__,
+            )
             raise ValueError("Gemini returned an invalid farming agent proposal.") from error
         return FarmingAgentResponse(
             status="awaiting_approval",

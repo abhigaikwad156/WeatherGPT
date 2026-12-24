@@ -84,9 +84,42 @@ def test_generated_schedule_rejects_fabricated_source_ids() -> None:
         )
 
 
-def test_generated_schedule_rejects_exact_unsupported_quantity() -> None:
+def test_generated_schedule_rejects_quantity_even_when_source_id_is_valid(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     payload = _generated_schedule().model_dump()
     payload["tasks"][0]["description"] = "Apply 5 kg of fertilizer to the field."
+    payload["tasks"][0]["source_supported"] = True
+    payload["tasks"][0]["source_ids"] = ["trusted-source"]
+
+    with pytest.raises(InvalidGeneratedScheduleError, match="unsupported quantity"):
+        validate_generated_schedule(
+            payload,
+            available_source_ids={"trusted-source"},
+            today=date(2026, 12, 13),
+        )
+
+    assert (
+        "task_index=0 field=description "
+        "rejection_reason=quantity_with_unit_not_allowed"
+    ) in caplog.text
+    assert "trusted-source" in caplog.text
+    assert "detected_quantity=5 kg" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("field", "text"),
+    [
+        ("name", "Apply 5 kg"),
+        ("description", "Apply 5 kg of fertilizer to the field."),
+        ("frequency", "Every 5 ml"),
+    ],
+)
+def test_generated_schedule_rejects_quantities_in_each_checked_task_field(
+    field: str, text: str
+) -> None:
+    payload = _generated_schedule().model_dump()
+    payload["tasks"][0][field] = text
 
     with pytest.raises(InvalidGeneratedScheduleError, match="unsupported quantity"):
         validate_generated_schedule(
@@ -94,6 +127,40 @@ def test_generated_schedule_rejects_exact_unsupported_quantity() -> None:
             available_source_ids=set(),
             today=date(2026, 12, 13),
         )
+
+
+def test_generated_schedule_rejects_quantity_in_task_reason() -> None:
+    payload = _generated_schedule().model_dump()
+
+    with pytest.raises(InvalidGeneratedScheduleError, match="unsupported quantity"):
+        validate_generated_schedule(
+            payload,
+            available_source_ids=set(),
+            today=date(2026, 12, 13),
+            task_reasons=["Apply 5 kg of fertilizer."],
+        )
+
+
+def test_generated_schedule_rejects_url_citations_with_safe_diagnostics(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    payload = _generated_schedule().model_dump()
+    payload["tasks"][0]["description"] = "Follow https://example.com/farming guidance."
+    payload["tasks"][0]["source_supported"] = True
+    payload["tasks"][0]["source_ids"] = ["trusted-source"]
+
+    with pytest.raises(InvalidGeneratedScheduleError, match="unsupported citation"):
+        validate_generated_schedule(
+            payload,
+            available_source_ids={"trusted-source"},
+            today=date(2026, 12, 13),
+        )
+
+    assert "task_index=0 field=description rejection_reason=url_citation_not_allowed" in (
+        caplog.text
+    )
+    assert "trusted-source" in caplog.text
+    assert "https://example.com" not in caplog.text
 
 
 def test_generated_schedule_rejects_existing_or_duplicate_tasks() -> None:

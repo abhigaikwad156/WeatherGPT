@@ -1,4 +1,5 @@
 import json
+import logging
 
 import httpx
 import pytest
@@ -247,6 +248,132 @@ def test_gemini_generate_json_uses_response_schema() -> None:
         prompt="Plan this farm.",
         response_schema=AGENT_RESPONSE_SCHEMA,
     ) == {"summary": "Plan"}
+
+
+def test_gemini_generate_json_logs_response_metadata_without_response_text(caplog) -> None:
+    private_text = "private-farm-name"
+    caplog.set_level(logging.INFO, logger="app.conversation.gemini")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "responseId": "response-123",
+                "modelVersion": "gemini-test-version",
+                "promptFeedback": {
+                    "blockReason": "OTHER",
+                    "safetyRatings": [
+                        {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "probability": "LOW"}
+                    ],
+                },
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "safetyRatings": [
+                            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "probability": "LOW"}
+                        ],
+                        "content": {"parts": [{"text": f"{private_text} {{ malformed"}]},
+                    }
+                ],
+            },
+        )
+
+    service = GeminiChatService(
+        Settings(jwt_secret_key="x" * 32, gemini_api_key="test-key"),
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    with pytest.raises(GeminiResponseError, match="invalid JSON"):
+        service.generate_json(
+            system_instruction="Return JSON.",
+            prompt="Private prompt content.",
+            response_schema=AGENT_RESPONSE_SCHEMA,
+        )
+
+    assert "http_status=200" in caplog.text
+    assert "response_id=response-123" in caplog.text
+    assert "candidate_count=1" in caplog.text
+    assert "finish_reasons=['STOP']" in caplog.text
+    assert "prompt_block_reason=OTHER" in caplog.text
+    assert "HARM_CATEGORY_DANGEROUS_CONTENT" in caplog.text
+    assert "Gemini JSON parsing failed" in caplog.text
+    assert private_text not in caplog.text
+    assert "Private prompt content." not in caplog.text
+    assert "test-key" not in caplog.text
+
+
+def test_gemini_generate_json_logs_empty_response_and_prompt_block(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="app.conversation.gemini")
+    service = GeminiChatService(
+        Settings(jwt_secret_key="x" * 32, gemini_api_key="test-key"),
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(
+                    200,
+                    json={
+                        "promptFeedback": {
+                            "blockReason": "SAFETY",
+                            "safetyRatings": [
+                                {
+                                    "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                                    "probability": "HIGH",
+                                }
+                            ],
+                        },
+                        "candidates": [],
+                    },
+                )
+            )
+        ),
+    )
+
+    with pytest.raises(GeminiResponseError, match="no JSON response"):
+        service.generate_json(
+            system_instruction="Return JSON.",
+            prompt="Plan.",
+            response_schema=AGENT_RESPONSE_SCHEMA,
+        )
+
+    assert "candidate_count=0" in caplog.text
+    assert "prompt_block_reason=SAFETY" in caplog.text
+    assert "Gemini JSON response text empty=true" in caplog.text
+
+
+def test_gemini_http_error_logs_safe_status_metadata_only(caplog) -> None:
+    private_error = "private-farm-error-detail"
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            headers={"x-goog-request-id": "request-123"},
+            json={
+                "error": {
+                    "code": 400,
+                    "status": "INVALID_ARGUMENT",
+                    "message": private_error,
+                }
+            },
+        )
+
+    service = GeminiChatService(
+        Settings(jwt_secret_key="x" * 32, gemini_api_key="test-key"),
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    with pytest.raises(GeminiResponseError):
+        service.generate_json(
+            system_instruction="Return JSON.",
+            prompt="Private prompt content.",
+            response_schema=AGENT_RESPONSE_SCHEMA,
+        )
+
+    assert "http_status=400" in caplog.text
+    assert "request_id=request-123" in caplog.text
+    assert "provider_error_code=400" in caplog.text
+    assert "provider_error_status=INVALID_ARGUMENT" in caplog.text
+    assert private_error not in caplog.text
+    assert "Private prompt content." not in caplog.text
+    assert "test-key" not in caplog.text
 
 
 def test_planner_gemini_does_not_retry_quota_responses(monkeypatch) -> None:

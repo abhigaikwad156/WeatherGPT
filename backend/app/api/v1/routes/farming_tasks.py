@@ -1,5 +1,6 @@
 """Authenticated Gemini farming schedule endpoints."""
 
+import logging
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
@@ -41,6 +42,7 @@ from app.weather.factory import build_cache, build_provider
 from app.weather.service import WeatherService
 
 router = APIRouter(prefix="/farming-tasks")
+logger = logging.getLogger(__name__)
 
 
 @router.get("", response_model=FarmingTaskListResponse)
@@ -87,15 +89,21 @@ def run_farming_agent(
         return result
     except GeminiError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
-    except (ValueError, SQLAlchemyError) as error:
+    except ValueError as error:
+        session.rollback()
+        logger.warning(
+            "Farming planner returned a validation error error_type=%s",
+            type(error).__name__,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini returned an invalid farming agent proposal.",
+        ) from error
+    except SQLAlchemyError as error:
         session.rollback()
         raise HTTPException(
-            status_code=502 if isinstance(error, ValueError) else 503,
-            detail=(
-                "Gemini returned an invalid farming agent proposal."
-                if isinstance(error, ValueError)
-                else "The database is temporarily unavailable."
-            ),
+            status_code=503,
+            detail="The database is temporarily unavailable.",
         ) from error
 
 
@@ -144,6 +152,7 @@ def approve_farming_agent_plan(
                 if document.get("source_id")
             },
             today=datetime.now(UTC).date(),
+            task_reasons=[task.reason for task in approval.tasks],
         )
         schedule = replace_farming_schedule(
             session,

@@ -1,6 +1,8 @@
 """Farming task validation, persistence, and retrieval."""
 
+import logging
 import re
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
@@ -28,6 +30,8 @@ from app.weather.providers import WeatherProviderError
 from app.weather.service import WeatherService
 from app.weather.types import NormalizedWeather
 
+logger = logging.getLogger(__name__)
+
 _EXACT_QUANTITY_PATTERN = re.compile(
     r"\b\d+(?:\.\d+)?\s*(?:kg|g|mg|ml|l|litre|liter|litres|liters|ppm)\b"
     r"|(?:dose|dosage|application rate)\s*(?:of|:)?\s*\d",
@@ -46,6 +50,7 @@ def validate_generated_schedule(
     available_source_ids: set[str],
     today: date,
     existing_task_keys: set[tuple[str, date]] | None = None,
+    task_reasons: Sequence[str] | None = None,
 ) -> GeneratedFarmingSchedule:
     """Validate Gemini JSON and reject unsafe or fabricated source claims."""
     try:
@@ -55,37 +60,99 @@ def validate_generated_schedule(
 
     latest_date = today + timedelta(days=365)
     scheduled_task_keys: set[tuple[str, date]] = set()
-    for task in schedule.tasks:
+    for task_index, task in enumerate(schedule.tasks):
         task_key = (task.name.casefold(), task.suggested_date)
         if task.suggested_date < today or task.suggested_date > latest_date:
-            raise InvalidGeneratedScheduleError(
+            raise _task_validation_error(
+                task_index,
+                "suggested_date",
+                "outside_planning_horizon",
+                task.source_ids,
                 "Gemini suggested a task date outside the supported planning horizon."
             )
         if task_key in scheduled_task_keys or (
             existing_task_keys is not None and task_key in existing_task_keys
         ):
-            raise InvalidGeneratedScheduleError(
+            raise _task_validation_error(
+                task_index,
+                "name",
+                "duplicate_task",
+                task.source_ids,
                 "Gemini proposed a duplicate task that conflicts with the existing schedule."
             )
         scheduled_task_keys.add(task_key)
         if task.source_supported and not task.source_ids:
-            raise InvalidGeneratedScheduleError(
+            raise _task_validation_error(
+                task_index,
+                "source_ids",
+                "source_supported_without_source_ids",
+                task.source_ids,
                 "A source-supported task must include exact source IDs."
             )
         if not task.source_supported and task.source_ids:
-            raise InvalidGeneratedScheduleError(
+            raise _task_validation_error(
+                task_index,
+                "source_ids",
+                "source_ids_without_source_support",
+                task.source_ids,
                 "AI suggestions cannot include source IDs without source support."
             )
         if not set(task.source_ids).issubset(available_source_ids):
-            raise InvalidGeneratedScheduleError(
+            raise _task_validation_error(
+                task_index,
+                "source_ids",
+                "source_id_not_retrieved",
+                task.source_ids,
                 "Gemini referenced a source ID that was not retrieved."
             )
-        text = f"{task.name}\n{task.description}\n{task.frequency}"
-        if _EXACT_QUANTITY_PATTERN.search(text) or _SOURCE_URL_PATTERN.search(text):
-            raise InvalidGeneratedScheduleError(
-                "Gemini included an unsupported quantity or citation in a task."
-            )
+        task_fields = [
+            ("name", task.name),
+            ("description", task.description),
+            ("frequency", task.frequency),
+        ]
+        if task_reasons is not None and task_index < len(task_reasons):
+            task_fields.append(("reason", task_reasons[task_index]))
+        for field_name, text in task_fields:
+            quantity_match = _EXACT_QUANTITY_PATTERN.search(text)
+            if quantity_match:
+                raise _task_validation_error(
+                    task_index,
+                    field_name,
+                    "quantity_with_unit_not_allowed",
+                    task.source_ids,
+                    "Gemini included an unsupported quantity in a task.",
+                    detected_quantity=quantity_match.group(0),
+                )
+            if _SOURCE_URL_PATTERN.search(text):
+                raise _task_validation_error(
+                    task_index,
+                    field_name,
+                    "url_citation_not_allowed",
+                    task.source_ids,
+                    "Gemini included an unsupported citation in a task.",
+                )
     return schedule
+
+
+def _task_validation_error(
+    task_index: int,
+    field_name: str,
+    rejection_reason: str,
+    source_ids: list[str],
+    message: str,
+    *,
+    detected_quantity: str | None = None,
+) -> InvalidGeneratedScheduleError:
+    logger.warning(
+        "Farming schedule task rejected task_index=%d field=%s rejection_reason=%s "
+        "source_ids=%s detected_quantity=%s",
+        task_index,
+        field_name,
+        rejection_reason,
+        [source_id[:128] for source_id in source_ids[:5]],
+        detected_quantity,
+    )
+    return InvalidGeneratedScheduleError(message)
 
 
 def replace_farming_schedule(
