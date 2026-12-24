@@ -85,17 +85,29 @@ def _valid_output() -> dict[str, object]:
     }
 
 
-def test_planner_schema_matches_approval_model_constraints() -> None:
+def test_planner_schema_uses_basic_constraints_and_supported_priority_enum() -> None:
     schema = farming_agent.AGENT_RESPONSE_SCHEMA
-    summary_schema = schema["properties"]["summary"]
-    task_schema = schema["properties"]["tasks"]["items"]
-    tasks_schema = schema["properties"]["tasks"]
-    properties = task_schema["properties"]
+    properties = schema["properties"]
+    task_array = properties["tasks"]
+    task_schema = task_array["items"]
+    task_properties = task_schema["properties"]
+    supported_schema_keywords = {"type", "required", "properties", "items", "enum"}
 
+    def assert_only_supported_schema_keywords(value: object) -> None:
+        if isinstance(value, dict):
+            if "type" in value:
+                assert set(value).issubset(supported_schema_keywords)
+            for nested in value.values():
+                assert_only_supported_schema_keywords(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                assert_only_supported_schema_keywords(nested)
+
+    assert_only_supported_schema_keywords(schema)
     assert schema["required"] == ["summary", "tasks"]
-    assert summary_schema == {"type": "string", "minLength": 10, "maxLength": 500}
-    assert tasks_schema["minItems"] == 1
-    assert tasks_schema["maxItems"] == 20
+    assert properties["summary"] == {"type": "string"}
+    assert task_array["type"] == "array"
+    assert set(task_array) == {"type", "items"}
     assert task_schema["required"] == [
         "name",
         "description",
@@ -104,29 +116,22 @@ def test_planner_schema_matches_approval_model_constraints() -> None:
         "frequency",
         "priority",
     ]
-    assert properties["name"] == {"type": "string", "minLength": 3, "maxLength": 120}
-    assert properties["description"] == {
-        "type": "string",
-        "minLength": 10,
-        "maxLength": 1_000,
-    }
-    assert properties["reason"] == {"type": "string", "minLength": 10, "maxLength": 500}
-    assert properties["suggested_date"] == {"type": "string", "format": "date"}
-    assert properties["frequency"] == {"type": "string", "minLength": 3, "maxLength": 80}
-    assert properties["priority"] == {
+    assert task_properties["name"] == {"type": "string"}
+    assert task_properties["description"] == {"type": "string"}
+    assert task_properties["reason"] == {"type": "string"}
+    assert task_properties["suggested_date"] == {"type": "string"}
+    assert task_properties["frequency"] == {"type": "string"}
+    assert task_properties["priority"] == {
         "type": "string",
         "enum": ["low", "medium", "high"],
     }
-    assert properties["source_supported"] == {"type": "boolean"}
-    assert properties["source_ids"] == {
+    assert task_properties["source_supported"] == {"type": "boolean"}
+    assert task_properties["source_ids"] == {
         "type": "array",
-        "maxItems": 5,
         "items": {"type": "string"},
     }
     assert "source_supported" not in task_schema["required"]
     assert "source_ids" not in task_schema["required"]
-    assert "nullable" not in properties["source_supported"]
-    assert "nullable" not in properties["source_ids"]
 
 
 def test_planner_supplies_context_and_generates_proposal_in_one_call(monkeypatch) -> None:
@@ -188,23 +193,23 @@ def test_planner_rejects_malformed_or_incomplete_model_output(monkeypatch, outpu
 
 
 @pytest.mark.parametrize(
-        ("field", "value"),
-        [
-            ("summary", None),
-            ("name", None),
-            ("source_supported", None),
-            ("source_ids", None),
-        ],
+    ("field", "value"),
+    [
+        ("summary", None),
+        ("name", None),
+        ("source_supported", None),
+        ("source_ids", None),
+    ],
 )
 def test_planner_rejects_explicit_nulls(monkeypatch, field: str, value: object) -> None:
-        output = _valid_output()
-        if field == "summary":
-            output[field] = value
-        else:
-            output["tasks"][0][field] = value
+    output = _valid_output()
+    if field == "summary":
+        output[field] = value
+    else:
+        output["tasks"][0][field] = value
 
-        with pytest.raises(ValueError, match="invalid farming agent proposal"):
-            _plan_with_output(monkeypatch, output)
+    with pytest.raises(ValueError, match="invalid farming agent proposal"):
+        _plan_with_output(monkeypatch, output)
 
 
 @pytest.mark.parametrize(

@@ -111,11 +111,9 @@ AGENT_RESPONSE_SCHEMA: dict[str, object] = {
     "type": "object",
     "required": ["summary", "tasks"],
     "properties": {
-        "summary": {"type": "string", "minLength": 10, "maxLength": 500},
+        "summary": {"type": "string"},
         "tasks": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": 20,
             "items": {
                 "type": "object",
                 "required": [
@@ -127,11 +125,11 @@ AGENT_RESPONSE_SCHEMA: dict[str, object] = {
                     "priority",
                 ],
                 "properties": {
-                    "name": {"type": "string", "minLength": 3, "maxLength": 120},
-                    "description": {"type": "string", "minLength": 10, "maxLength": 1_000},
-                    "reason": {"type": "string", "minLength": 10, "maxLength": 500},
-                    "suggested_date": {"type": "string", "format": "date"},
-                    "frequency": {"type": "string", "minLength": 3, "maxLength": 80},
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "suggested_date": {"type": "string"},
+                    "frequency": {"type": "string"},
                     "priority": {
                         "type": "string",
                         "enum": ["low", "medium", "high"],
@@ -139,7 +137,6 @@ AGENT_RESPONSE_SCHEMA: dict[str, object] = {
                     "source_supported": {"type": "boolean"},
                     "source_ids": {
                         "type": "array",
-                        "maxItems": 5,
                         "items": {"type": "string"},
                     },
                 },
