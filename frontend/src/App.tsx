@@ -14,7 +14,6 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { FarmPage } from "./pages/FarmPage";
 import { FarmingPlannerPage } from "./pages/FarmingPlannerPage";
 import { LocationProvider } from "./location/LocationContext";
-import { LandingPage } from "./pages/LandingPage";
 
 function RequireAuthentication() {
   const hasAccessToken = hasActiveAccessToken();
@@ -47,7 +46,6 @@ export function App() {
 
   return (
     <Routes key={sessionVersion}>
-      <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<AuthPage mode="login" />} />
       <Route path="/register" element={<AuthPage mode="register" />} />
       <Route element={<RequireAuthentication />}>
