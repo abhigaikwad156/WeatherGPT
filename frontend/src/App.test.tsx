@@ -15,9 +15,10 @@ test("renders the login screen", () => {
   expect(screen.getByRole("heading", { name: "Sign in to your account" })).toBeInTheDocument();
 });
 
-test("opens the login screen from the development server root", () => {
+test("shows the public landing page at the development server root", () => {
   render(<MemoryRouter initialEntries={["/"]}><App /></MemoryRouter>);
-  expect(screen.getByRole("heading", { name: "Sign in to your account" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("WEATHERGPT");
+  expect(screen.getByRole("link", { name: /create your account/i })).toHaveAttribute("href", "/register");
 });
 
 test("does not load the dashboard without an access token", () => {
