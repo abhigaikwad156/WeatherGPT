@@ -94,3 +94,4 @@ cd D:\WeatherGPT
 Copy-Item .env.example .env
 
 docker compose up --build
+git changes
