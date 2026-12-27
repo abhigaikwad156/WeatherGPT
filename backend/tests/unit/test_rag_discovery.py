@@ -6,6 +6,7 @@ import httpx
 import pytest
 from pypdf import PdfWriter
 
+from app.rag.crop_knowledge_cli import _selected_pages
 from app.rag.discovery import discover_documents
 from app.rag.discovery_ingestion import ingest_reviewed_manifest
 from app.rag.embeddings import HashEmbeddingProvider
@@ -13,9 +14,7 @@ from app.rag.repository import InMemoryChunkRepository
 from app.rag.retrieval import RetrievalService
 
 
-def _pdf(
-    text: str, title: str = "Sugarcane irrigation practices", page_count: int = 1
-) -> bytes:
+def _pdf(text: str, title: str = "Sugarcane irrigation practices", page_count: int = 1) -> bytes:
     writer = PdfWriter()
     page = writer.add_blank_page(width=400, height=400)
     for _ in range(page_count - 1):
@@ -80,9 +79,7 @@ def _discover(
 
 
 def test_discovery_validates_and_records_authoritative_candidate_metadata() -> None:
-    content = _pdf(
-        "Sugarcane irrigation and soil management practices for farmers."
-    )
+    content = _pdf("Sugarcane irrigation and soil management practices for farmers.")
     report = _discover(
         b'<html><a href="/sugarcane.pdf">Sugarcane guide</a></html>',
         {"sugarcane.pdf": content},
@@ -104,7 +101,7 @@ def test_discovery_validates_and_records_authoritative_candidate_metadata() -> N
 
 def test_discovery_extracts_html_title_and_published_date() -> None:
     html = (
-        b'<html><head><title>Sugarcane soil guidance</title>'
+        b"<html><head><title>Sugarcane soil guidance</title>"
         b'<meta name="citation_publication_date" content="2024-06"></head>'
         b"<body>Sugarcane soil and irrigation practices.</body></html>"
     )
@@ -122,11 +119,7 @@ def test_discovery_extracts_html_title_and_published_date() -> None:
 def test_discovery_assigns_publisher_for_an_exact_institutional_host() -> None:
     report = _discover(
         b'<html><a href="/sugarcane.pdf">Sugarcane irrigation</a></html>',
-        {
-            "sugarcane.pdf": _pdf(
-                "Sugarcane irrigation and soil management practices."
-            )
-        },
+        {"sugarcane.pdf": _pdf("Sugarcane irrigation and soil management practices.")},
         root="https://vsisugar.com/",
     )
 
@@ -152,8 +145,7 @@ def test_discovery_balances_candidate_sampling_across_trusted_hosts() -> None:
     mpkv_index = "https://mpkv.ac.in/"
     vsi_index = "https://vsisugar.com/"
     mpkv_links = "".join(
-        f'<a href="/sugarcane-{index}.pdf">Sugarcane irrigation {index}</a>'
-        for index in range(6)
+        f'<a href="/sugarcane-{index}.pdf">Sugarcane irrigation {index}</a>' for index in range(6)
     )
     vsi_link = '<a href="/sugarcane.pdf">Sugarcane irrigation</a>'
     content = _pdf("Sugarcane irrigation and soil management practices.")
@@ -187,8 +179,7 @@ def test_discovery_balances_candidate_sampling_across_trusted_hosts() -> None:
 
 def test_discovery_flags_chemical_guidance_and_supports_marathi_sugarcane() -> None:
     html = (
-        "<html><title>ऊस पीक संरक्षण</title>"
-        "<body>ऊस सिंचन आणि कीटकनाशक फवारणी.</body></html>"
+        "<html><title>ऊस पीक संरक्षण</title><body>ऊस सिंचन आणि कीटकनाशक फवारणी.</body></html>"
     ).encode()
     report = _discover(
         '<html><a href="/sugarcane.html">ऊस सिंचन मार्गदर्शन</a></html>'.encode(),
@@ -213,6 +204,23 @@ def test_discovery_flags_fungicide_active_ingredients() -> None:
 
     assert len(report.documents) == 1
     assert report.documents[0].pesticide_review_required is True
+
+
+def test_selected_pages_extract_only_the_reviewed_crop_section() -> None:
+    content = _pdf("Soybean recommendations. OTHER CROPS Cotton recommendations.")
+    pages, skipped = _selected_pages(
+        content,
+        "application/pdf",
+        {
+            "pages": [1],
+            "page_sections": {
+                "1": {"start_marker": "Soybean", "end_marker": "OTHER CROPS"}
+            },
+        },
+    )
+
+    assert pages == [(1, "Soybean recommendations.")]
+    assert skipped == []
 
 
 def test_discovery_skips_irrelevant_and_deduplicates_content() -> None:
@@ -310,9 +318,9 @@ def test_reviewed_ingestion_is_resumable_and_preserves_citations(tmp_path) -> No
     assert repository.chunks[0].metadata.title == "Reviewed sugarcane guide"
     assert repository.chunks[0].metadata.source_uri == url
     assert repository.chunks[0].metadata.extra["regional_applicability"] == "Maharashtra"
-    assert repository.chunks[0].metadata.extra["content_sha256"] == hashlib.sha256(
-        content
-    ).hexdigest()
+    assert (
+        repository.chunks[0].metadata.extra["content_sha256"] == hashlib.sha256(content).hexdigest()
+    )
 
     resumed = ingest_reviewed_manifest(
         manifest_path,
@@ -338,7 +346,7 @@ def test_reviewed_ingestion_is_resumable_and_preserves_citations(tmp_path) -> No
     assert len(repository.chunks) == 1
 
 
-def test_explicit_unverified_ingestion_keeps_pesticide_source_retrievable(tmp_path) -> None:
+def test_explicit_unverified_ingestion_excludes_unreviewed_pesticide_source(tmp_path) -> None:
     url = "https://vsisugar.com/sugarcane-rust.pdf"
     content = _pdf("Sugarcane rust disease management includes Mancozeb treatment.")
     discovered = _discover(
@@ -378,8 +386,8 @@ def test_explicit_unverified_ingestion_keeps_pesticide_source_retrievable(tmp_pa
     assert metadata.extra["regional_applicability"] == "Unknown"
     assert metadata.extra["source_verification_status"] == "unverified"
     assert metadata.extra["content_sha256"] == hashlib.sha256(content).hexdigest()
-    assert repository.search_text("sugarcane rust disease", 5)
-    assert RetrievalService(repository, HashEmbeddingProvider()).retrieve("sugarcane rust")
+    assert repository.search_text("sugarcane rust disease", 5) == []
+    assert RetrievalService(repository, HashEmbeddingProvider()).retrieve("sugarcane rust") == []
 
 
 def test_unverified_tnau_ingestion_is_labeled_tamil_nadu(tmp_path) -> None:

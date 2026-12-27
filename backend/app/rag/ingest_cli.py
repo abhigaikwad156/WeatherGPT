@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import json
 import mimetypes
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import get_settings
 from app.infrastructure.database import engine
 from app.rag.embeddings import EmbeddingProvider, GeminiEmbeddingProvider, create_embedding_provider
-from app.rag.extract import extract_text
+from app.rag.extract import extract_pages
 from app.rag.ingestion import DocumentIngestionService
 from app.rag.postgres import PgVectorChunkRepository
 from app.rag.repository import ChunkRepository
@@ -64,6 +64,11 @@ def main(argv: list[str] | None = None) -> None:
             embedding_provider=create_embedding_provider(settings),
         )
     except (OSError, RuntimeError, SQLAlchemyError, ValueError, httpx.HTTPError) as error:
+        error_detail = (
+            f"Database operation failed ({type(error).__name__})"
+            if isinstance(error, SQLAlchemyError)
+            else str(error)
+        )
         report = {
             "status": "failed",
             "source_id": metadata.source_id,
@@ -77,7 +82,7 @@ def main(argv: list[str] | None = None) -> None:
             "chunk_count": None,
             "embeddings_stored": 0,
             "storage": "not_stored",
-            "error": str(error),
+            "error": error_detail,
         }
     print(json.dumps(report, ensure_ascii=False))
     if report["status"] == "failed":
@@ -99,6 +104,8 @@ def ingest_source(
     resolver: Callable[[str, int], Iterable[str]] | None = None,
     embedding_provider: EmbeddingProvider | None = None,
     expected_content_sha256: str | None = None,
+    pages: Sequence[tuple[int | None, str]] | None = None,
+    metadata_by_page: Mapping[int | None, SourceMetadata] | None = None,
 ) -> dict[str, object]:
     """Ingest one local or remote source, leaving duplicate content untouched."""
     base_report: dict[str, object] = {
@@ -115,7 +122,10 @@ def ingest_source(
             f"publisher {metadata.publisher!r} is not approved in RAG_TRUSTED_PUBLISHERS"
         )
     is_url = source.lower().startswith(("http://", "https://"))
-    if is_url and repository.has_source_id(metadata.source_id):
+    if is_url and metadata.source_uri != source:
+        raise ValueError("Source metadata URL must match the supplied document URL")
+    source_exists = repository.has_source_id(metadata.source_id)
+    if source_exists:
         if repository.source_uri_for_id(metadata.source_id) != metadata.source_uri:
             raise ValueError(
                 f"source ID {metadata.source_id!r} already exists with different provenance"
@@ -155,17 +165,18 @@ def ingest_source(
             raise ValueError("only UTF-8 .txt/.html and text-based .pdf files are supported")
         content = source_path.read_bytes()
 
-    extracted_text = extract_text(content, mime_type)
     content_sha256 = hashlib.sha256(content).hexdigest()
     if expected_content_sha256 and content_sha256 != expected_content_sha256:
         raise ValueError(
             "Document content changed after discovery; rediscover and review it before ingestion"
         )
+    document_pages = list(pages) if pages is not None else extract_pages(content, mime_type)
+    extracted_text_length = sum(len(" ".join(text.split())) for _, text in document_pages)
     if repository.has_content_hash(content_sha256):
         return {
             "status": "skipped_duplicate",
             **base_report,
-            "extracted_text_length": len(extracted_text),
+            "extracted_text_length": extracted_text_length,
             "chunk_count": 0,
             "embeddings_stored": 0,
             "storage": "unchanged",
@@ -194,19 +205,29 @@ def ingest_source(
             progress["storage"] = "stored"
 
     try:
-        chunks = service.ingest(content, mime_type, metadata, on_progress=update_progress)
+        chunks = service.ingest_pages(
+            document_pages,
+            metadata,
+            metadata_by_page=metadata_by_page,
+            on_progress=update_progress,
+        )
     except (RuntimeError, SQLAlchemyError, ValueError) as error:
+        error_detail = (
+            f"Database operation failed ({type(error).__name__})"
+            if isinstance(error, SQLAlchemyError)
+            else str(error)
+        )
         return {
             "status": "failed",
             **base_report,
-            "extracted_text_length": len(extracted_text),
+            "extracted_text_length": extracted_text_length,
             **progress,
-            "error": str(error),
+            "error": error_detail,
         }
     return {
         "status": "ingested",
         **base_report,
-        "extracted_text_length": len(extracted_text),
+        "extracted_text_length": extracted_text_length,
         "chunk_count": len(chunks),
         "embeddings_stored": sum(chunk.embedding is not None for chunk in chunks),
         "storage": "stored",

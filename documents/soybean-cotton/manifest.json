@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "discovery_summary": {
+    "provided_source_urls": 14,
+    "additional_official_documents_reviewed": 2,
+    "downloaded_originals": 13,
+    "ingestion_documents": 7
+  },
+  "sources": [
+    {
+      "source_id": "icar-nsri-soybean-bulletin-2021",
+      "file": "originals/icar_nsri_soybean_bulletin_2021.pdf",
+      "sha256": "0f7556aa57186535a0edf3ed8cc6f536d22ce75f1a1e523b900c956d522abaa6",
+      "url": "https://icar-nsri.res.in/pdfdoc/ExtensionBulletin2021E.pdf",
+      "title": "Soybean Production: Agronomic Practices and Technical Recommendations",
+      "publisher": "ICAR",
+      "source_institution": "ICAR-Indian Institute of Soybean Research",
+      "author": null,
+      "publication_date": "2021",
+      "document_version": "Extension Bulletin No. 16 (2021), revised edition",
+      "document_type": "technical bulletin",
+      "language": "en",
+      "crop": "soybean",
+      "state": null,
+      "district": null,
+      "soil_type": null,
+      "season": null,
+      "crop_stage": null,
+      "topic": null,
+      "regional_applicability": "National ICAR guidance; Maharashtra-specific applicability is not stated.",
+      "selection": null,
+      "status": "ready"
+    },
+    {
+      "source_id": "icar-nsri-soybean-package-2023",
+      "file": "originals/icar_nsri_soybean_package_2023.pdf",
+      "sha256": "dbfa2aa35de28d884e31dd504028b7d0cb0a25c60bfe72e74367b33426c6b81b",
+      "url": "https://icar-nsri.res.in/pdfdoc/ExtensionBulletin2023E_4.pdf",
+      "title": "Agronomic Package of Practices for Soybean",
+      "publisher": "ICAR",
+      "source_institution": "ICAR-Indian Institute of Soybean Research",
+      "author": null,
+      "publication_date": "2023",
+      "document_version": "Extension Bulletin 18 (2023), English edition",
+      "document_type": "technical bulletin",
+      "language": "en",
+      "crop": "soybean",
+      "state": null,
+      "district": null,
+      "soil_type": null,
+      "season": null,
+      "crop_stage": null,
+      "topic": null,
+      "regional_applicability": "National ICAR guidance; Maharashtra-specific applicability is not stated.",
+      "selection": null,
+      "status": "ready"
+    },
+    {
+      "source_id": "icar-nsri-soybean-good-practices",
+      "file": "originals/icar_nsri_good_agricultural_practices.html",
+      "sha256": "899611b6d65b0fef590e18f9fab55198f92ebf3307165d8aa3c95bfde65293e4",
+      "url": "https://icar-nsri.res.in/goodagripractices.html",
+      "title": "Good Agricultural Practices for Soybean",
+      "publisher": "ICAR",
+      "source_institution": "ICAR-Indian Institute of Soybean Research",
+      "author": null,
+      "publication_date": null,
+      "document_version": null,
+      "document_type": "good agricultural practices",
+      "language": "en",
+      "crop": "soybean",
+      "state": null,
+      "district": null,
+      "soil_type": null,
+      "season": null,
+      "crop_stage": null,
+      "topic": null,
+      "regional_applicability": "National ICAR guidance; Maharashtra-specific applicability is not stated.",
+      "selection": {
+        "html_anchors": null
+      },
+      "status": "ready"
+    },
+    {
+      "source_id": "pdkv-amravati-soybean-recommendations",
+      "file": "originals/pdkv_amravati_soybean_recommendations.html",
+      "sha256": "da8dcaf432e42eb24cc2dc7b21f14abb99573cb1fe14f0dc99d922684197640c",
+      "url": "https://www.pdkv.ac.in/?page_id=4051",
+      "title": "Soybean Research Recommendations",
+      "publisher": "Dr. Panjabrao Deshmukh Krishi Vidyapeeth",
+      "source_institution": "Dr. Panjabrao Deshmukh Krishi Vidyapeeth, Regional Research Centre, Amravati",
+      "author": null,
+      "publication_date": null,
+      "document_version": null,
+      "document_type": "research recommendations",
+      "language": "en",
+      "crop": "soybean",
+      "state": "Maharashtra",
+      "district": "Amravati",
+      "soil_type": null,
+      "season": null,
+      "crop_stage": null,
+      "topic": "intercropping and nutrient management",
+      "regional_applicability": "Maharashtra recommendations from PDKV Amravati; verify district and soil fit.",
+      "selection": {
+        "html_anchors": [
+          "resreco"
+        ]
+      },
+      "status": "ready"
+    },
+    {
+      "source_id": "pdkv-akola-cotton-recommendations",
+      "file": "originals/pdkv_akola_cotton_recommendations.html",
+      "sha256": "96ccae8f806dc8e3d5ef1256414b1405d09661b2952ea0170316cab80472357d",
+      "url": "https://www.pdkv.ac.in/?page_id=4387",
+      "title": "Cotton Research Recommendations (Approved in AGRESCO)",
+      "publisher": "Dr. Panjabrao Deshmukh Krishi Vidyapeeth",
+      "source_institution": "Dr. Panjabrao Deshmukh Krishi Vidyapeeth, AICRP on Cotton, Akola",
+      "author": null,
+      "publication_date": null,
+      "document_version": null,
+      "document_type": "research recommendations",
+      "language": "en",
+      "crop": "cotton",
+      "state": "Maharashtra",
+      "district": "Akola",
+      "soil_type": null,
+      "season": null,
+      "crop_stage": null,
+      "topic": null,
+      "regional_applicability": "Maharashtra recommendations from PDKV Akola; verify district and soil fit.",
+      "selection": {
+        "html_anchors": [
+          "resreco"
+        ]
+      },
+      "status": "ready"
+    },
+    {
+      "source_id": "icar-cicr-cotton-technology-book",
+      "file": "originals/icar_cicr_cotton_technology_book.pdf",
+      "sha256": "8ef1efb86f2daadf1a33a92145fd0c9482fdb3ddd88ef2b4185049a9fd82d447",
+      "url": "https://aiccip.cicr.org.in/wp-content/uploads/2026/05/Cotton-Tech-book.pdf",
+      "title": "50 Years of Cotton Research: Technologies Developed and Commercialized by ICAR-Central Institute for Cotton Research",
+      "publisher": "ICAR",
+      "source_institution": "ICAR-Central Institute for Cotton Research",
+      "author": null,
+      "publication_date": null,
+      "document_version": null,
+      "document_type": "technical book",
+      "language": "en",
+      "crop": "cotton",
+      "state": null,
+      "district": null,
+      "soil_type": null,
+      "season": null,
+      "crop_stage": null,
+      "topic": null,
+      "regional_applicability": "National ICAR-CICR material; recommendations may require current regional verification.",
+      "selection": null,
+      "status": "ready"
+    },
+    {
+      "source_id": "icar-kharif-agro-advisory-2025",
+      "file": "originals/icar_kharif_agro_advisory_2025.pdf",
+      "sha256": "e674cd3b6a214696d24d6876892cee6ffab3ae7e9499017f573c25690e1b901e",
+      "url": "https://icar.gov.in/sites/default/files/Circulars/ICAR-En-Kharif-Agro-Advisories-for-Farmers-2025.pdf",
+      "title": "ICAR Kharif Agro-Advisory for Farmers 2025",
+      "publisher": "ICAR",
+      "source_institution": "Indian Council of Agricultural Research",
+      "author": null,
+      "publication_date": "2025",
+      "document_version": "Kharif Agro-Advisories for Farmers 2025",
+      "document_type": "agro-advisory",
+      "language": "en",
+      "crop": null,
+      "state": null,
+      "district": null,
+      "soil_type": null,
+      "season": "kharif",
+      "crop_stage": null,
+      "topic": null,
+      "regional_applicability": "National ICAR advisory; Maharashtra-specific applicability is stored only on the Maharashtra page.",
+      "selection": {
+        "pages": [
+          58,
+          162
+        ],
+        "page_sections": {
+          "58": {
+            "start_marker": "Soybean Use improved high yielding soybean varieties",
+            "end_marker": "COMMERCIAL CROPS VEGETABLE CROPS Sugarcane"
+          },
+          "162": {
+            "start_marker": "Cotton should be sown after onset of monsoons",
+            "end_marker": "PULSE CROPS"
+          }
+        },
+        "page_metadata": {
+          "58": {
+            "crop": "soybean",
+            "state": null,
+            "district": null,
+            "topic": "varieties and crop management",
+            "season": "kharif"
+          },
+          "162": {
+            "crop": "cotton",
+            "state": "Maharashtra",
+            "district": null,
+            "topic": "sowing and rainfed crop management",
+            "season": "kharif"
+          }
+        }
+      },
+      "status": "ready"
+    }
+  ],
+  "not_ingested": [
+    {
+      "url": "https://icar-nsri.res.in/pdfdoc/TechnicalBulletin14-04-26.pdf",
+      "file": "originals/icar_nsri_soybean_bulletin_2026.pdf",
+      "status": "extraction_failed",
+      "reason": "64-page PDF is image-only; text extraction returned no content. No OCR software is available in this environment."
+    },
+    {
+      "url": "https://www.pdkv.ac.in/?page_id=4211",
+      "file": "originals/pdkv_cotton_research_unit.html",
+      "status": "duplicate",
+      "duplicate_of": "https://www.pdkv.ac.in/?page_id=4387",
+      "reason": "The selected resreco sections have identical extracted content."
+    },
+    {
+      "url": "https://www.pdkv.ac.in/?page_id=124",
+      "file": "originals/pdkv_research_accomplishments.html",
+      "status": "not_relevant",
+      "reason": "The extracted page body contains no soybean or cotton guidance."
+    },
+    {
+      "url": "https://imdagrimet.gov.in/Services/DistrictBulletin.php?district=Satara&language=English&state=Maharashtra",
+      "file": "originals/imd_satara_district_bulletin_latest.pdf",
+      "status": "not_relevant",
+      "reason": "The latest available bulletin is dated 2026-12-24 and covers winter crops and livestock, not soybean or cotton."
+    },
+    {
+      "url": "https://www.mpkv.ac.in/Research/ResearchTechRecomm",
+      "status": "inaccessible",
+      "reason": "Source check failed with a transport error; no document content was downloaded."
+    },
+    {
+      "url": "https://imdagrimet.gov.in/cropAdvisory_3.php",
+      "status": "no_advisory_content",
+      "reason": "The page returned the current date/form but no crop-advisory document content."
+    },
+    {
+      "url": "https://imdagrimet.gov.in/AGOperationalServicesToFarmers.php",
+      "status": "inaccessible",
+      "reason": "The source returned an authorization error."
+    },
+    {
+      "url": "https://icar-nsri.res.in/extensionbullet.html",
+      "file": "originals/icar_nsri_extension_bulletins_index.html",
+      "status": "index_only",
+      "reason": "Official index page reviewed; the linked crop documents are represented separately."
+    },
+    {
+      "url": "https://aiccip.cicr.org.in/book/",
+      "file": "originals/icar_cicr_publications_index.html",
+      "status": "index_only",
+      "reason": "Official publications page reviewed; the Cotton Tech book is represented separately."
+    }
+  ]
+}

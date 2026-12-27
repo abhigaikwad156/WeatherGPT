@@ -75,6 +75,115 @@ def test_chunking_retains_document_source_metadata() -> None:
     assert [chunk.ordinal for chunk in chunks] == list(range(len(chunks)))
 
 
+def test_ingestion_preserves_page_citations_and_page_specific_metadata() -> None:
+    repository = InMemoryChunkRepository()
+    source = metadata(
+        source_id="multi-crop-advisory",
+        title="Kharif advisory",
+        source_institution="ICAR",
+        publication_date="2025",
+    )
+    metadata_by_page = {
+        58: SourceMetadata(**{**source.__dict__, "crop": "soybean"}),
+        162: SourceMetadata(**{**source.__dict__, "crop": "cotton", "state": "Maharashtra"}),
+    }
+
+    chunks = DocumentIngestionService(
+        repository, HashEmbeddingProvider(), {"Agriculture Department"}
+    ).ingest_pages(
+        [(58, "Soybean varieties for kharif."), (162, "Maharashtra cotton sowing.")],
+        source,
+        metadata_by_page=metadata_by_page,
+    )
+
+    assert [(chunk.metadata.page_number, chunk.metadata.crop) for chunk in chunks] == [
+        (58, "soybean"),
+        (162, "cotton"),
+    ]
+    citations = RetrievalService.source_documents([RetrievedChunk(chunk, 0.9) for chunk in chunks])
+    assert citations[0]["page_numbers"] == [58, 162]
+    assert citations[0]["crops"] == ["cotton", "soybean"]
+    assert "state" not in citations[0]
+    assert (
+        RetrievalService.context([RetrievedChunk(chunks[1], 0.9)])[0]["source"][
+            "source_institution"
+        ]
+        == "ICAR"
+    )
+
+
+def test_ingestion_flags_chemical_seed_treatment_for_review() -> None:
+    repository = InMemoryChunkRepository()
+    chunks = DocumentIngestionService(
+        repository, HashEmbeddingProvider(), {"Agriculture Department"}
+    ).ingest(
+        b"Soybean seed treatment: treat seeds with Thiram and Thiamethoxam.",
+        "text/plain",
+        metadata(),
+    )
+
+    assert chunks[0].metadata.pesticide_review_required is True
+
+
+def test_retrieval_prioritizes_crop_and_maharashtra_without_excluding_other_sources() -> None:
+    repository = InMemoryChunkRepository()
+    provider = HashEmbeddingProvider()
+    sources = (
+        metadata(
+            source_id="soy-maha",
+            title="Soybean Maharashtra",
+            crop="soybean",
+            state="Maharashtra",
+            embedding_provider="hash",
+            embedding_model="hash-test",
+        ),
+        metadata(source_id="soy-national", title="Soybean national", crop="soybean"),
+        metadata(
+            source_id="cotton-maha",
+            title="Cotton Maharashtra",
+            crop="cotton",
+            state="Maharashtra",
+            embedding_provider="hash",
+            embedding_model="hash-test",
+        ),
+        metadata(source_id="general", title="General agriculture"),
+    )
+    sources = tuple(
+        SourceMetadata(
+            **{
+                **source.__dict__,
+                "embedding_provider": "hash",
+                "embedding_model": "hash-test",
+            }
+        )
+        for source in sources
+    )
+    repository.add_many(
+        [
+            DocumentChunk(
+                uuid4(),
+                uuid4(),
+                "Soybean sowing and crop management recommendations.",
+                source,
+                0,
+                provider.embed("soybean sowing and crop management recommendations"),
+            )
+            for source in sources
+        ]
+    )
+
+    results = RetrievalService(repository, provider).retrieve(
+        "Which soybean sowing practices are recommended in Maharashtra?"
+    )
+
+    assert [item.chunk.metadata.source_id for item in results] == [
+        "soy-maha",
+        "soy-national",
+        "general",
+        "cotton-maha",
+    ]
+
+
 def test_gemini_embedding_provider_requests_configured_retrieval_dimension() -> None:
     import httpx
 
@@ -100,7 +209,10 @@ def test_alibaba_embedding_provider_uses_official_compatible_api_and_dimensions(
     import httpx
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url == "https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/embeddings"
+        assert (
+            request.url
+            == "https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/embeddings"
+        )
         assert request.headers["authorization"] == "Bearer test-dashscope-key"
         payload = json.loads(request.content)
         assert payload["model"] == "text-embedding-v4"
@@ -252,6 +364,31 @@ def test_cohere_embedding_provider_reports_quota_errors() -> None:
         provider.embed("test query")
 
 
+def test_cohere_embedding_provider_retries_only_when_retry_after_is_supplied() -> None:
+    import httpx
+
+    attempts = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(
+                429,
+                headers={"retry-after": "0"},
+                json={"message": "rate limited"},
+            )
+        return httpx.Response(200, json={"embeddings": {"float": [[0.25] * 1536]}})
+
+    provider = CohereEmbeddingProvider(
+        "test-cohere-key",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    assert len(provider.embed("test query")) == 1536
+    assert attempts == 2
+
+
 def test_gemini_embedding_provider_rejects_wrong_dimension() -> None:
     import httpx
 
@@ -282,9 +419,7 @@ def test_gemini_batch_embedding_preserves_order_and_chunks_requests() -> None:
         return httpx.Response(
             200,
             json={
-                "embeddings": [
-                    {"values": [value * len(batch) for value in values]} for _ in batch
-                ]
+                "embeddings": [{"values": [value * len(batch) for value in values]} for _ in batch]
             },
         )
 
@@ -540,9 +675,7 @@ def test_web_ingestion_rejects_unsafe_redirects() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(str(request.url))
-        return httpx.Response(
-            302, headers={"location": "https://attacker.example/document.pdf"}
-        )
+        return httpx.Response(302, headers={"location": "https://attacker.example/document.pdf"})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -665,6 +798,20 @@ def test_local_file_ingestion_still_uses_existing_pipeline(tmp_path) -> None:
     assert report["status"] == "ingested"
     assert report["source_url"] is None
     assert repository.chunks[0].text == "Sugarcane local agricultural guidance."
+    duplicate = ingest_source(
+        str(file_path),
+        metadata(source_id="local-guide", publisher="Agriculture Department"),
+        repository,
+        ["Agriculture Department"],
+        [],
+        1024,
+        "",
+        "unused-in-test",
+        64,
+        embedding_provider=HashEmbeddingProvider(),
+    )
+    assert duplicate["status"] == "skipped_duplicate"
+    assert len(repository.chunks) == 1
 
 
 def test_web_ingestion_rejects_unapproved_publisher_before_download() -> None:
@@ -700,6 +847,10 @@ def test_pdf_extraction_rejects_empty_scanned_and_unsupported_documents() -> Non
         extract_text(make_text_pdf(None), "application/pdf")
     with pytest.raises(ValueError, match="plain text, HTML, and PDF"):
         extract_text(b"unsupported", "application/octet-stream")
+
+
+def test_text_extraction_replaces_control_characters_for_postgres_safety() -> None:
+    assert extract_text(b"Soybean\x00 soil advice.", "text/plain") == "Soybean soil advice."
 
 
 def test_html_extraction_ignores_scripts_styles_and_noscript_content() -> None:
@@ -835,9 +986,7 @@ def test_pgvector_search_probes_all_ivfflat_lists() -> None:
 
     repository.search((0.0,) * 1536, 5)
 
-    assert str(connection.execute.call_args_list[0].args[0]) == (
-        "SET LOCAL ivfflat.probes = 10"
-    )
+    assert str(connection.execute.call_args_list[0].args[0]) == ("SET LOCAL ivfflat.probes = 10")
 
 
 def test_pgvector_search_filters_by_embedding_provider_and_model() -> None:
@@ -857,9 +1006,7 @@ def test_pgvector_search_filters_by_embedding_provider_and_model() -> None:
 
     query = connection.execute.call_args_list[1].args[0]
     parameters = connection.execute.call_args_list[1].args[1]
-    assert "COALESCE(metadata ->> 'embedding_provider', :legacy_embedding_provider)" in str(
-        query
-    )
+    assert "COALESCE(metadata ->> 'embedding_provider', :legacy_embedding_provider)" in str(query)
     assert "COALESCE(metadata ->> 'embedding_model', :legacy_embedding_model)" in str(query)
     assert parameters["embedding_provider"] == "alibaba"
     assert parameters["embedding_model"] == "text-embedding-v4"

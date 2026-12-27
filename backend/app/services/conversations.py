@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.agriculture.engine import AgriculturalDecisionEngine
 from app.agriculture.thresholds import AgriculturalThresholds, load_default_thresholds
 from app.agriculture.types import DecisionType
-from app.conversation.agricultural_pipeline import AgriculturalChatPipeline
+from app.conversation.agricultural_pipeline import AgriculturalChatPipeline, FarmerContext
 from app.conversation.agricultural_tools import (
     DatabaseFarmerContextTool,
     DatabaseWeatherContextTool,
@@ -30,6 +30,7 @@ from app.domain.models import Conversation, Message, MessageRole
 from app.rag.embeddings import create_embedding_provider
 from app.rag.postgres import PgVectorChunkRepository
 from app.rag.retrieval import RetrievalService
+from app.rag.types import RetrievedChunk
 from app.schemas.conversation import ConversationMessageRequest
 from app.services.recommendations import persist_irrigation_recommendation
 
@@ -99,17 +100,32 @@ def handle_message(
     agricultural_result = None
     knowledge_result = None
     retrieval_service = None
+    agricultural_pipeline = None
+    retrieved: list[RetrievedChunk] = []
+    farmer_knowledge_context: FarmerContext | None = None
     explicit_farming_action = any(
         term in request.content.casefold()
-        for term in ("irrigat", "water", "spray", "pesticide", "fertil", "sow", "plant")
+        for term in (
+            "irrigat",
+            "water",
+            "spray",
+            "pesticide",
+            "fertil",
+            "sow",
+            "plant",
+            "soybean",
+            "soya",
+            "cotton",
+            "rainfed",
+            "variet",
+            "pest",
+            "disease",
+        )
     )
     agricultural_question = (
         _is_agricultural_question(request.content)
         and (intent == WeatherIntent.UNKNOWN or explicit_farming_action)
-    ) or (
-        intent == WeatherIntent.UNKNOWN
-        and not _is_clearly_general_question(request.content)
-    )
+    ) or (intent == WeatherIntent.UNKNOWN and not _is_clearly_general_question(request.content))
     if agricultural_question:
         try:
             retrieval_service = (
@@ -125,12 +141,13 @@ def handle_message(
         if retrieval_service is not None:
             retrieval_service = _RequestRetrievalCache(retrieval_service)
             try:
-                agricultural_result = AgriculturalChatPipeline(
+                agricultural_pipeline = AgriculturalChatPipeline(
                     DatabaseFarmerContextTool(session),
                     DatabaseWeatherContextTool(session),
                     AgriculturalDecisionEngine(_load_thresholds()),
                     retrieval_service,
-                ).answer(
+                )
+                agricultural_result = agricultural_pipeline.answer(
                     user_id,
                     request.content,
                     language=request.language,
@@ -154,8 +171,21 @@ def handle_message(
                 )
                 agricultural_result = None
     if agricultural_question and agricultural_result is None:
-        retrieved = []
-        if retrieval_service is not None:
+        knowledge_retriever = getattr(agricultural_pipeline, "retrieve_knowledge", None)
+        if callable(knowledge_retriever):
+            try:
+                retrieved, farmer_knowledge_context = knowledge_retriever(
+                    user_id,
+                    request.content,
+                    language=request.language,
+                    farm_id=request.farm_id or conversation.farm_id,
+                )
+            except (SQLAlchemyError, RuntimeError, ValueError) as error:
+                logger.warning(
+                    "Agricultural profile retrieval failed; answering with available context (%s)",
+                    type(error).__name__,
+                )
+        elif retrieval_service is not None:
             try:
                 retrieved = retrieval_service.retrieve(request.content)
             except (SQLAlchemyError, RuntimeError, ValueError) as error:
@@ -164,9 +194,7 @@ def handle_message(
                     type(error).__name__,
                 )
         sources = RetrievalService.source_documents(retrieved)
-        knowledge_result = AgriculturalKnowledgeResult(
-            citations=sources
-        )
+        knowledge_result = AgriculturalKnowledgeResult(citations=sources)
     result = (
         None
         if agricultural_result is not None
@@ -175,7 +203,13 @@ def handle_message(
     fallback_explanation = (
         agricultural_result.explanation
         if agricultural_result is not None
-        else _knowledge_context(request.content, sources, result, request.language)
+        else _knowledge_context(
+            request.content,
+            retrieved,
+            result,
+            request.language,
+            farmer_knowledge_context,
+        )
         if knowledge_result is not None
         else _agricultural_help()
         if agricultural_question and result is None
@@ -194,9 +228,7 @@ def handle_message(
             if gemini_client is not None
             else GeminiChatService(get_settings())
         )
-        explanation = gemini.respond(
-            request.content, request.language, fallback_explanation
-        )
+        explanation = gemini.respond(request.content, request.language, fallback_explanation)
     assistant_message = Message(
         conversation_id=conversation.id,
         role=MessageRole.ASSISTANT,
@@ -225,6 +257,9 @@ def _is_agricultural_question(content: str) -> bool:
             "pest",
             "crop",
             "soil",
+            "soybean",
+            "soya",
+            "cotton",
             "sugarcane",
             "sugar cane",
             "wheat",
@@ -302,9 +337,7 @@ def _is_clearly_general_question(content: str) -> bool:
     )
 
 
-def _retrieval_service(
-    session: Session, client: httpx.Client | None = None
-) -> RetrievalService:
+def _retrieval_service(session: Session, client: httpx.Client | None = None) -> RetrievalService:
     """Build the pgvector-backed RAG service with the migration's 1536 dimensions."""
     settings = get_settings()
     repository = PgVectorChunkRepository(session.get_bind())
@@ -326,15 +359,31 @@ def _agricultural_help() -> str:
 
 def _knowledge_context(
     question: str,
-    sources: list[dict[str, object]],
+    retrieved: list[RetrievedChunk],
     weather_result: WeatherResult | None,
     language: str,
+    farmer: FarmerContext | None = None,
 ) -> str:
     sections = [f"Agricultural question: {question}"]
-    if sources:
+    if farmer is not None:
+        profile = ", ".join(
+            f"{label}={value}"
+            for label, value in (
+                ("crop", farmer.crop),
+                ("location", farmer.region or farmer.location),
+                ("soil", farmer.soil_type),
+                ("crop stage", farmer.growth_stage),
+            )
+            if value
+        )
+        if profile:
+            sections.append(f"Known farmer profile context: {profile}")
+    if retrieved:
         sections.append(
-            "Retrieved agricultural source excerpts (cite the title and publisher):\n"
-            + json.dumps(sources, ensure_ascii=False)
+            "Retrieved agricultural source excerpts (cite the exact title, institution, "
+            "publication date, and PDF page number when available; regional differences "
+            "must be identified and other-state advice must not be presented as local):\n"
+            + json.dumps(RetrievalService.context(retrieved), ensure_ascii=False)
         )
     else:
         sections.append("No verified agricultural source excerpts matched this question.")

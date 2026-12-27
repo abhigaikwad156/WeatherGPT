@@ -18,6 +18,19 @@ class SourceMetadata:
     extra: dict[str, Any] = field(default_factory=dict)
     embedding_provider: str | None = None
     embedding_model: str | None = None
+    source_institution: str | None = None
+    author: str | None = None
+    document_version: str | None = None
+    crop: str | None = None
+    state: str | None = None
+    district: str | None = None
+    soil_type: str | None = None
+    season: str | None = None
+    crop_stage: str | None = None
+    topic: str | None = None
+    page_number: int | None = None
+    pesticide_review_required: bool = False
+    pesticide_validity_reviewed: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,3 +64,17 @@ class RetrievalFilter:
     source_id: str | None = None
     embedding_provider: str | None = None
     embedding_model: str | None = None
+    crop: str | None = None
+    state: str | None = None
+    district: str | None = None
+    soil_type: str | None = None
+    season: str | None = None
+    crop_stage: str | None = None
+    topic: str | None = None
+    preferred_crop: str | None = None
+    preferred_state: str | None = None
+    preferred_district: str | None = None
+    preferred_soil_type: str | None = None
+    preferred_crop_stage: str | None = None
+    preferred_season: str | None = None
+    preferred_topic: str | None = None

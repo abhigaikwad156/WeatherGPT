@@ -1,5 +1,6 @@
 """Tool-oriented orchestration for agricultural chatbot questions."""
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Protocol
@@ -9,7 +10,8 @@ from app.agriculture.engine import AgriculturalDecisionEngine
 from app.agriculture.irrigation import matching_irrigation_profile
 from app.agriculture.types import AgriculturalInputs, Decision, DecisionType, WeatherSnapshot
 from app.rag.retrieval import RetrievalService
-from app.rag.types import RetrievedChunk
+from app.rag.safety import normalize_crop
+from app.rag.types import RetrievalFilter, RetrievedChunk, SourceMetadata
 
 
 @dataclass(frozen=True)
@@ -194,7 +196,7 @@ class GroundedExplanation:
                 response_language, decision.explanations.get("en", "")
             )
             if retrieved:
-                sources = ", ".join(item.chunk.metadata.title for item in retrieved[:3])
+                sources = ", ".join(self._citation(item.chunk.metadata) for item in retrieved[:3])
                 explanation += (
                     " Retrieved agricultural evidence for context (not used to override "
                     f"the deterministic decision): {sources}."
@@ -267,6 +269,12 @@ class GroundedExplanation:
                         f"source_id={metadata.source_id}",
                         f"title={metadata.title}",
                         f"publisher={metadata.publisher}",
+                        f"publication_date={metadata.publication_date}"
+                        if metadata.publication_date
+                        else None,
+                        f"page={metadata.page_number}"
+                        if metadata.page_number is not None
+                        else None,
                         f"source_uri={metadata.source_uri}" if metadata.source_uri else None,
                     )
                     if value
@@ -276,6 +284,15 @@ class GroundedExplanation:
         else:
             explanation += " No verified agricultural guidance source passed retrieval filtering."
         return explanation
+
+    @staticmethod
+    def _citation(metadata: SourceMetadata) -> str:
+        details = [metadata.source_institution or metadata.publisher]
+        if metadata.publication_date:
+            details.append(metadata.publication_date)
+        if metadata.page_number is not None:
+            details.append(f"p. {metadata.page_number}")
+        return f"{metadata.title} ({', '.join(details)})"
 
 
 @dataclass(frozen=True)
@@ -390,7 +407,10 @@ class AgriculturalChatPipeline:
             # Run one vector search, then prefer same-language material in its
             # ranked results. This keeps cross-language fallbacks available
             # without a second query when official guidance is English-only.
-            candidates = self.retrieval_service.retrieve(retrieval_query)
+            candidates = self.retrieval_service.retrieve(
+                retrieval_query,
+                filters=self._retrieval_filters(question, farmer),
+            )
             retrieved = sorted(
                 candidates,
                 key=lambda item: (item.chunk.metadata.language != language, -item.score),
@@ -406,6 +426,88 @@ class AgriculturalChatPipeline:
             tuple(retrieved),
             explanation,
             datetime.now(UTC),
+        )
+
+    def retrieve_knowledge(
+        self,
+        user_id: UUID,
+        question: str,
+        *,
+        language: str = "en",
+        farm_id: UUID | None = None,
+    ) -> tuple[list[RetrievedChunk], FarmerContext | None]:
+        if self.retrieval_service is None:
+            return [], None
+        initial = self.farmer_tool.get_context(user_id, farm_id, None)
+        if initial is None:
+            return self.retrieval_service.retrieve(question), None
+        list_crops = getattr(self.farmer_tool, "list_crops", None)
+        known_crops = list_crops(user_id, farm_id) if callable(list_crops) else ()
+        entities = self.extractor.extract(
+            question,
+            known_crops=known_crops or ((initial.crop,) if initial.crop else ()),
+            profile_location=initial.location,
+            growth_stage=initial.growth_stage,
+        )
+        farmer = self.farmer_tool.get_context(user_id, farm_id, entities.crop or initial.crop)
+        if farmer is None:
+            return self.retrieval_service.retrieve(question), None
+        retrieval_query = " ".join(
+            str(value)
+            for value in (
+                question,
+                farmer.crop,
+                farmer.growth_stage,
+                farmer.soil_type,
+                farmer.region or farmer.location,
+            )
+            if value
+        )
+        candidates = self.retrieval_service.retrieve(
+            retrieval_query,
+            filters=self._retrieval_filters(question, farmer),
+        )
+        return (
+            sorted(
+                candidates,
+                key=lambda item: (item.chunk.metadata.language != language, -item.score),
+            ),
+            farmer,
+        )
+
+    @staticmethod
+    def _retrieval_filters(question: str, farmer: FarmerContext) -> RetrievalFilter:
+        region_text = " ".join(
+            value for value in (farmer.region or "", farmer.location or "", question) if value
+        )
+        preferred_state = "Maharashtra" if "maharashtra" in region_text.casefold() else None
+        preferred_district = None
+        if preferred_state:
+            for location_value in (farmer.region, farmer.location):
+                if not location_value:
+                    continue
+                region_parts = [
+                    part.strip()
+                    for part in location_value.replace("|", ",").split(",")
+                    if part.strip()
+                ]
+                for part in region_parts:
+                    candidate = re.sub(r"\bdistrict\b", "", part, flags=re.IGNORECASE)
+                    candidate = re.sub(
+                        re.escape(preferred_state), "", candidate, flags=re.IGNORECASE
+                    ).strip(" ,|")
+                    if candidate:
+                        preferred_district = candidate
+                        break
+                if preferred_district:
+                    break
+        return RetrievalFilter(
+            preferred_crop=normalize_crop(farmer.crop)
+            or (farmer.crop.casefold() if farmer.crop else None),
+            preferred_state=preferred_state,
+            preferred_district=preferred_district,
+            preferred_soil_type=farmer.soil_type.casefold() if farmer.soil_type else None,
+            preferred_crop_stage=(farmer.growth_stage.casefold() if farmer.growth_stage else None),
         )
 
     @staticmethod

@@ -12,6 +12,7 @@ import httpx
 from pypdf import PdfReader
 
 from app.rag.extract import extract_text
+from app.rag.safety import contains_pesticide_guidance
 from app.rag.web import fetch_web_document
 
 _CROP_TERMS = ("sugarcane", "sugar cane", "ऊस")
@@ -62,35 +63,6 @@ _PUBLISHERS = {
     "agritech.tnau.ac.in": "Tamil Nadu Agricultural University",
     "www.agritech.tnau.ac.in": "Tamil Nadu Agricultural University",
 }
-_PESTICIDE_TERMS = (
-    "pesticide",
-    "insecticide",
-    "fungicide",
-    "herbicide",
-    "chemical control",
-    "chemical treatment",
-    "spray",
-    "spraying",
-    "carbendazim",
-    "malathion",
-    "monocrotophos",
-    "chlorpyrifos",
-    "imidacloprid",
-    "acephate",
-    "endosulfan",
-    "propineb",
-    "mancozeb",
-    "copper oxychloride",
-    "copper oxycholoride",
-    "rodenticide",
-    "poison",
-    "bait",
-    "कीटकनाशक",
-    "बुरशीनाशक",
-    "तणनाशक",
-    "फवारणी",
-    "रासायनिक नियंत्रण",
-)
 _HOST_PRIORITY = (
     "vsisugar.com",
     "mpkv.ac.in",
@@ -295,7 +267,7 @@ def discover_documents(
                         regional_applicability="Unverified",
                         regional_scope_hint=_regional_scope_hint(publisher),
                         matched_topics=topics,
-                        pesticide_review_required=_contains_pesticide_guidance(text),
+                        pesticide_review_required=contains_pesticide_guidance(text),
                         pesticide_validity_reviewed=False,
                         mime_type=fetched.mime_type,
                         content_bytes=len(fetched.content),
@@ -416,11 +388,6 @@ def _regional_scope_hint(publisher: str | None) -> str:
     if publisher:
         return "National institution or service; document applicability requires verification"
     return "Publisher and regional scope require verification"
-
-
-def _contains_pesticide_guidance(text: str) -> bool:
-    normalized = text.casefold()
-    return any(term in normalized for term in _PESTICIDE_TERMS)
 
 
 def _publication_date(text: str) -> str | None:

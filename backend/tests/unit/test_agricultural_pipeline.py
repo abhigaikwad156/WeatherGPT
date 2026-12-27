@@ -64,6 +64,38 @@ def test_weather_forecast_mentions_of_a_farm_stay_on_the_weather_path() -> None:
     assert not _is_agricultural_question("What is the forecast for my farm tomorrow?")
     assert not _is_agricultural_question("उद्या माझ्या शेतात पाऊस पडेल का?")
     assert _is_agricultural_question("Should I irrigate my wheat tomorrow?")
+    assert _is_agricultural_question("Which soybean varieties are recommended?")
+
+
+def test_knowledge_only_question_retrieves_using_farmer_profile() -> None:
+    repository = InMemoryChunkRepository()
+    provider = HashEmbeddingProvider()
+    DocumentIngestionService(repository, provider, {"Agriculture Department"}).ingest(
+        b"Recommended soybean varieties for cultivation.",
+        "text/plain",
+        SourceMetadata(
+            source_id="soybean-varieties",
+            title="Soybean varieties",
+            publisher="Agriculture Department",
+            trusted=True,
+            crop="soybean",
+            soil_type="loam",
+            crop_stage="vegetative",
+            language="en",
+        ),
+    )
+
+    retrieved, farmer = pipeline(RetrievalService(repository, provider)).retrieve_knowledge(
+        USER_ID,
+        "Which soybean varieties are recommended?",
+        language="en",
+        farm_id=FARM_ID,
+    )
+
+    assert farmer is not None
+    assert farmer.crop == "soybean"
+    assert farmer.location == "Pune"
+    assert [item.chunk.metadata.source_id for item in retrieved] == ["soybean-varieties"]
 
 
 class FarmerTool:
@@ -168,8 +200,7 @@ def test_agricultural_knowledge_is_retrieved_with_citations() -> None:
     ingestion.ingest(
         (
             "Spraying should follow the approved product label and local guidance. "
-            "Sugarcane stages should be considered. "
-            + ("Sugarcane stages " * 100)
+            "Sugarcane stages should be considered. " + ("Sugarcane stages " * 100)
         ).encode(),
         "text/plain",
         SourceMetadata(
@@ -184,11 +215,11 @@ def test_agricultural_knowledge_is_retrieved_with_citations() -> None:
         USER_ID, "Should I spray my soybean?", language="en", farm_id=FARM_ID
     )
     assert result.retrieved
-    assert len(result.retrieved) > 1
     assert len(result.citations) == 1
     assert result.citations[0]["source_id"] == "spray-1"
     assert "Spraying guide" in result.explanation
-    assert "Spraying should follow the approved product label" in result.explanation
+    assert "Spraying should follow the approved product label" not in result.explanation
+    assert not any(item.chunk.metadata.pesticide_review_required for item in result.retrieved)
 
 
 def test_deterministic_irrigation_skips_rag_retrieval() -> None:
@@ -624,9 +655,7 @@ def test_conversation_route_serializes_general_agriculture_citations(
         FakeSession(),
         SimpleNamespace(
             app=SimpleNamespace(
-                state=SimpleNamespace(
-                    gemini_http_client=object(), embedding_http_client=object()
-                )
+                state=SimpleNamespace(gemini_http_client=object(), embedding_http_client=object())
             )
         ),
     )

@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     dashscope_api_key: str | None = None
     dashscope_base_url: str | None = None
     cohere_api_key: str | None = None
-    rag_minimum_score: float = Field(default=0.55, ge=-1.0, le=1.0)
+    rag_minimum_score: float = Field(default=0.4, ge=-1.0, le=1.0)
     rag_trusted_publishers: list[str] = Field(default_factory=list)
     rag_trusted_domains: list[str] = Field(
         default_factory=lambda: [
@@ -65,6 +65,10 @@ class Settings(BaseSettings):
             "www.icar.org.in",
             "icar.gov.in",
             "www.icar.gov.in",
+            "icar-nsri.res.in",
+            "pdkv.ac.in",
+            "cicr.org.in",
+            "aiccip.cicr.org.in",
             "agritech.tnau.ac.in",
             "www.agritech.tnau.ac.in",
             "mausam.imd.gov.in",
@@ -133,9 +137,7 @@ class Settings(BaseSettings):
             if not self.dashscope_api_key:
                 raise ValueError("DASHSCOPE_API_KEY is required when EMBEDDING_PROVIDER=alibaba")
             if not self.dashscope_base_url:
-                raise ValueError(
-                    "DASHSCOPE_BASE_URL is required when EMBEDDING_PROVIDER=alibaba"
-                )
+                raise ValueError("DASHSCOPE_BASE_URL is required when EMBEDDING_PROVIDER=alibaba")
         if self.embedding_provider == "cohere" and not self.cohere_api_key:
             raise ValueError("COHERE_API_KEY is required when EMBEDDING_PROVIDER=cohere")
         if self.app_env == "production":

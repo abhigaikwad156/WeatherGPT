@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 
-import type { ChatMessage } from "../api/types";
+import type { ChatMessage, ChatSource } from "../api/types";
 import { weatherGptApi } from "../api/weatherGpt";
 import { AlertCard, RecommendationCard, WeatherCard } from "../components/dataCards";
 import { MarkdownMessage } from "../components/MarkdownMessage";
@@ -17,6 +17,21 @@ function messageSources(message: ChatMessage) {
     seen.add(key);
     return true;
   });
+}
+
+function citationLabel(source: ChatSource): string {
+  const titleAndInstitution = [
+    source.title,
+    source.source_institution ?? source.publisher
+  ].filter(Boolean).join(" — ");
+  const pages = source.page_numbers?.length
+    ? `pp. ${source.page_numbers.join(", ")}`
+    : source.page_number
+      ? `p. ${source.page_number}`
+      : undefined;
+  return [titleAndInstitution || "Source", source.publication_date, pages]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function ChatPage() {
@@ -42,5 +57,5 @@ export function ChatPage() {
     catch (caught) { setError(caught instanceof Error ? caught.message : "Unable to send your message."); }
     finally { setSending(false); }
   };
-  return <div className="page chat-page"><header className="page-header"><div><p className="eyebrow">Conversational help</p><h1>Ask WeatherGPT</h1><p>Ask in Marathi, Hindi, or English. Advice comes from backend data and decision rules.</p></div><label className="language-select">Language<select value={language} onChange={(event) => setLanguage(event.target.value)}><option value="mr-IN">मराठी</option><option value="hi-IN">हिन्दी</option><option value="en-IN">English</option></select></label></header><section className="chat-thread" aria-live="polite">{messages.length === 0 && <div className="chat-welcome"><span>🌦</span><h2>How can I help with your farm today?</h2><p>For example: “माझ्या कांद्याला आज पाणी द्यावे का?”</p></div>}{messages.map((message) => { const sources = messageSources(message); const sourceLabel = (source: ReturnType<typeof messageSources>[number]) => [source.title, source.publisher].filter(Boolean).join(" — ") || "Source"; return <article key={message.id} className={`message message-${message.role}`}>{message.role === "user" ? <p>{message.content}</p> : <MarkdownMessage content={message.content} />}{message.role !== "user" && (sources.length > 0 ? <section className="message-sources" aria-label="Sources"><strong>Sources</strong><ul>{sources.map((source, index) => <li key={`${source.source_id ?? source.title ?? "source"}-${index}`}>{source.source_uri ? <a href={source.source_uri} target="_blank" rel="noreferrer">{sourceLabel(source)}</a> : <span>{sourceLabel(source)}</span>}</li>)}</ul></section> : <p className="message-sources">No sources retrieved</p>)}{message.cards?.map((card, index) => <div className="chat-card" key={`${message.id}-${index}`}>{card.recommendation && <RecommendationCard recommendation={card.recommendation} />}{card.weather && <WeatherCard weather={card.weather} />}{card.alert && <AlertCard alert={card.alert} />}</div>)}</article>; })}{sending && <LoadingState label="WeatherGPT is checking your farm data…" />}{error && <ErrorState message={error} />}</section><form className="chat-composer" onSubmit={submit}><textarea value={text} onChange={(event) => setText(event.target.value)} placeholder="Type your question…" aria-label="Your weather question" rows={2} /><div><button type="button" className="secondary-button" disabled={!voice.isSupported} aria-pressed={voice.isListening} onClick={voice.isListening ? voice.stop : voice.start}>{voice.isListening ? "■ Stop listening" : "🎙 Voice"}</button><button className="primary-button" disabled={sending || !text.trim()}>Send</button></div>{voice.isListening && <small role="status" aria-live="polite">Listening… speak now. Your transcript will appear in the text box.</small>}{voice.error && <small className="form-error" role="alert">{voice.error}</small>}{!voice.isSupported && <small role="status">Voice input is not available in this browser.</small>}</form></div>;
+  return <div className="page chat-page"><header className="page-header"><div><p className="eyebrow">Conversational help</p><h1>Ask WeatherGPT</h1><p>Ask in Marathi, Hindi, or English. Advice comes from backend data and decision rules.</p></div><label className="language-select">Language<select value={language} onChange={(event) => setLanguage(event.target.value)}><option value="mr-IN">मराठी</option><option value="hi-IN">हिन्दी</option><option value="en-IN">English</option></select></label></header><section className="chat-thread" aria-live="polite">{messages.length === 0 && <div className="chat-welcome"><span>🌦</span><h2>How can I help with your farm today?</h2><p>For example: “माझ्या कांद्याला आज पाणी द्यावे का?”</p></div>}{messages.map((message) => { const sources = messageSources(message); return <article key={message.id} className={`message message-${message.role}`}>{message.role === "user" ? <p>{message.content}</p> : <MarkdownMessage content={message.content} />}{message.role !== "user" && (sources.length > 0 ? <section className="message-sources" aria-label="Sources"><strong>Sources</strong><ul>{sources.map((source, index) => <li key={`${source.source_id ?? source.title ?? "source"}-${index}`}>{source.source_uri ? <a href={source.source_uri} target="_blank" rel="noreferrer">{citationLabel(source)}</a> : <span>{citationLabel(source)}</span>}</li>)}</ul></section> : <p className="message-sources">No sources retrieved</p>)}{message.cards?.map((card, index) => <div className="chat-card" key={`${message.id}-${index}`}>{card.recommendation && <RecommendationCard recommendation={card.recommendation} />}{card.weather && <WeatherCard weather={card.weather} />}{card.alert && <AlertCard alert={card.alert} />}</div>)}</article>; })}{sending && <LoadingState label="WeatherGPT is checking your farm data…" />}{error && <ErrorState message={error} />}</section><form className="chat-composer" onSubmit={submit}><textarea value={text} onChange={(event) => setText(event.target.value)} placeholder="Type your question…" aria-label="Your weather question" rows={2} /><div><button type="button" className="secondary-button" disabled={!voice.isSupported} aria-pressed={voice.isListening} onClick={voice.isListening ? voice.stop : voice.start}>{voice.isListening ? "■ Stop listening" : "🎙 Voice"}</button><button className="primary-button" disabled={sending || !text.trim()}>Send</button></div>{voice.isListening && <small role="status" aria-live="polite">Listening… speak now. Your transcript will appear in the text box.</small>}{voice.error && <small className="form-error" role="alert">{voice.error}</small>}{!voice.isSupported && <small role="status">Voice input is not available in this browser.</small>}</form></div>;
 }

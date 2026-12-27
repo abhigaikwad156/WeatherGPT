@@ -369,6 +369,10 @@ export interface ChatSource {
   source_id?: string;
   title?: string;
   publisher?: string;
+  source_institution?: string;
+  publication_date?: string | null;
+  page_number?: number;
+  page_numbers?: number[];
   source_uri?: string | null;
 }
 

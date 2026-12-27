@@ -29,6 +29,9 @@ test("renders assistant Markdown and clean source links", async () => {
           source_id: "fao-el-nino-preparedness",
           title: "El Niño | FAO",
           publisher: "Food and Agriculture Organization of the United Nations",
+          source_institution: "Food and Agriculture Organization of the United Nations",
+          publication_date: "2025",
+          page_numbers: [12, 13],
           source_uri: sourceUrl
         }, {
           source_id: "fao-el-nino-preparedness",
@@ -53,7 +56,9 @@ test("renders assistant Markdown and clean source links", async () => {
   expect(screen.getByRole("link", { name: "Read guidance" })).toHaveAttribute("href", sourceUrl);
   expect(screen.getByText("\\*keep literal\\*")).toBeInTheDocument();
   await waitFor(() => {
-    expect(screen.getByRole("link", { name: /El Niño \| FAO/ })).toHaveAttribute("href", sourceUrl);
+    expect(screen.getByRole("link", {
+      name: /El Niño \| FAO — Food and Agriculture Organization of the United Nations · 2025 · pp\. 12, 13/
+    })).toHaveAttribute("href", sourceUrl);
   });
 });
 

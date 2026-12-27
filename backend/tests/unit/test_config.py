@@ -89,7 +89,7 @@ def test_settings_requires_alibaba_credentials_and_endpoint(field: str, message:
 
 
 def test_settings_uses_a_relevance_threshold_for_rag() -> None:
-    assert Settings(jwt_secret_key="x" * 32).rag_minimum_score == 0.55
+    assert Settings(jwt_secret_key="x" * 32).rag_minimum_score == 0.4
 
 
 def test_settings_configure_bounded_rag_document_discovery() -> None:
