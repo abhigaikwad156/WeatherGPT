@@ -5,12 +5,16 @@ embedding model. This adapter is intentionally separate from the in-memory test 
 """
 
 import json
+import logging
+import time
 from collections.abc import Iterable
 
 from sqlalchemy import Connection, Engine, text
 
 from app.rag.repository import ChunkRepository, lexical_query_tokens
 from app.rag.types import DocumentChunk, RetrievalFilter, RetrievedChunk, SourceMetadata
+
+logger = logging.getLogger(__name__)
 
 
 class PgVectorChunkRepository(ChunkRepository):
@@ -201,10 +205,16 @@ class PgVectorChunkRepository(ChunkRepository):
             LIMIT :limit
             """
         )
+        started = time.perf_counter()
         with self.engine.connect() as connection:
             # The pgvector default (one probe) missed relevant vectors in this small index.
             connection.execute(text("SET LOCAL ivfflat.probes = 10"))
             rows = connection.execute(statement, params).mappings().all()
+        logger.info(
+            "chat stage=postgres_vector_query duration_ms=%d result_count=%d",
+            round((time.perf_counter() - started) * 1000),
+            len(rows),
+        )
         return [
             RetrievedChunk(
                 DocumentChunk(

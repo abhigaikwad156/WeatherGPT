@@ -51,3 +51,34 @@ test("uses the server weather cache for normal farm-weather reads", async () => 
     expect.objectContaining({ cache: "no-store" })
   );
 });
+
+test("parses chat SSE deltas and returns the complete response", async () => {
+  const complete = {
+    conversationId: "conversation-1",
+    message: {
+      id: "message-1",
+      role: "assistant" as const,
+      content: "Hello.",
+      createdAt: "2026-12-28T00:00:00Z",
+      metadata: { intent: "UNKNOWN" }
+    }
+  };
+  const body = [
+    `event: token\ndata: ${JSON.stringify({ text: "Hel" })}`,
+    `event: token\ndata: ${JSON.stringify({ text: "lo." })}`,
+    `event: complete\ndata: ${JSON.stringify(complete)}`
+  ].join("\n\n");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, {
+    status: 200,
+    headers: { "content-type": "text/event-stream" }
+  })));
+  const deltas: string[] = [];
+
+  const response = await weatherGptApi.streamMessage(
+    { content: "Hello", language: "en" },
+    (text) => deltas.push(text)
+  );
+
+  expect(deltas).toEqual(["Hel", "lo."]);
+  expect(response).toEqual(complete);
+});

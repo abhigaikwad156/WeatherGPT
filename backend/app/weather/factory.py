@@ -2,6 +2,7 @@
 
 import logging
 
+import httpx
 from redis import Redis
 
 from app.core.config import Settings
@@ -21,17 +22,22 @@ from app.weather.providers import (
 logger = logging.getLogger(__name__)
 
 
-def build_provider(settings: Settings) -> WeatherProvider:
+def build_provider(settings: Settings, client: httpx.Client | None = None) -> WeatherProvider:
     if settings.weather_provider == "external":
-        return ExternalWeatherProvider(settings)
+        return ExternalWeatherProvider(settings, client)
     if settings.weather_provider == "openweather":
-        return OpenWeatherProvider(settings)
+        return OpenWeatherProvider(settings, client)
     return MockWeatherProvider()
 
 
-def build_cache(settings: Settings) -> WeatherCacheBackend:
+def build_cache(
+    settings: Settings,
+    *,
+    redis_client: Redis | None = None,
+) -> WeatherCacheBackend:
     fallback = WeatherCache(
-        Redis.from_url(
+        redis_client
+        or Redis.from_url(
             settings.redis_url,
             decode_responses=True,
             socket_connect_timeout=1,

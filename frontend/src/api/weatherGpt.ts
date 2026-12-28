@@ -1,4 +1,4 @@
-import { request } from "./client";
+import { ApiError, request, streamRequest } from "./client";
 import type {
   AlertItem,
   ChatResponse,
@@ -193,5 +193,35 @@ export const weatherGptApi = {
     request<ChatResponse>("/conversations/messages", {
       method: "POST",
       body: JSON.stringify(payload)
-    })
+    }),
+  streamMessage: async (
+    payload: { content: string; language: string; conversationId?: string },
+    onDelta: (text: string) => void
+  ) => {
+    let response: ChatResponse | undefined;
+    try {
+      await streamRequest<
+        { type?: string; text?: string; response?: ChatResponse } & Partial<ChatResponse>
+      >(
+        "/conversations/messages/stream",
+        { method: "POST", body: JSON.stringify(payload) },
+        (event) => {
+          if (event.type === "token" && event.text) onDelta(event.text);
+          if (event.type === "complete") {
+            if (event.response) response = event.response;
+            else if (event.conversationId && event.message) {
+              response = { conversationId: event.conversationId, message: event.message };
+            }
+          }
+        }
+      );
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+        return weatherGptApi.sendMessage(payload);
+      }
+      throw error;
+    }
+    if (!response) throw new Error("The chat stream ended before the response was complete.");
+    return response;
+  }
 };

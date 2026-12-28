@@ -3,11 +3,14 @@
 import json
 import logging
 import re
+import time
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
 import httpx
+from redis import Redis
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -27,7 +30,7 @@ from app.conversation.intents import WeatherIntent, detect_intent
 from app.conversation.weather_tool import WeatherResult, WeatherTool
 from app.core.config import get_settings
 from app.domain.models import Conversation, Message, MessageRole
-from app.rag.embeddings import create_embedding_provider
+from app.rag.embeddings import RedisCachedEmbeddingProvider, create_embedding_provider
 from app.rag.postgres import PgVectorChunkRepository
 from app.rag.retrieval import RetrievalService
 from app.rag.types import RetrievedChunk
@@ -69,7 +72,12 @@ def handle_message(
     *,
     gemini_client: httpx.Client | None = None,
     embedding_client: httpx.Client | None = None,
+    cache_redis_client: Redis | None = None,
+    weather_client: httpx.Client | None = None,
+    weather_redis_client: Redis | None = None,
+    stream_callback: Callable[[str], None] | None = None,
 ) -> tuple[Conversation, Message, WeatherIntent, WeatherResult | None]:
+    request_started = time.perf_counter()
     conversation = None
     if request.conversation_id is not None:
         conversation = session.scalar(
@@ -87,7 +95,12 @@ def handle_message(
         session.add(conversation)
         session.flush()
 
+    stage_started = time.perf_counter()
     intent = detect_intent(request.content)
+    logger.info(
+        "chat stage=intent duration_ms=%d",
+        round((time.perf_counter() - stage_started) * 1000),
+    )
     user_message = Message(
         conversation_id=conversation.id,
         sender_id=user_id,
@@ -127,19 +140,29 @@ def handle_message(
         and (intent == WeatherIntent.UNKNOWN or explicit_farming_action)
     ) or (intent == WeatherIntent.UNKNOWN and not _is_clearly_general_question(request.content))
     if agricultural_question:
+        stage_started = time.perf_counter()
         try:
-            retrieval_service = (
-                _retrieval_service(session)
-                if embedding_client is None
-                else _retrieval_service(session, embedding_client)
-            )
+            if cache_redis_client is not None:
+                retrieval_service = _retrieval_service(
+                    session, embedding_client, cache_redis_client
+                )
+            elif embedding_client is not None:
+                retrieval_service = _retrieval_service(session, embedding_client)
+            else:
+                retrieval_service = _retrieval_service(session)
         except (SQLAlchemyError, RuntimeError, ValueError) as error:
             logger.warning(
                 "Agricultural retrieval setup failed; continuing without source retrieval (%s)",
                 type(error).__name__,
             )
+        finally:
+            logger.info(
+                "chat stage=rag_setup duration_ms=%d",
+                round((time.perf_counter() - stage_started) * 1000),
+            )
         if retrieval_service is not None:
             retrieval_service = _RequestRetrievalCache(retrieval_service)
+            stage_started = time.perf_counter()
             try:
                 agricultural_pipeline = AgriculturalChatPipeline(
                     DatabaseFarmerContextTool(session),
@@ -170,6 +193,11 @@ def handle_message(
                     type(error).__name__,
                 )
                 agricultural_result = None
+            finally:
+                logger.info(
+                    "chat stage=agricultural_pipeline duration_ms=%d",
+                    round((time.perf_counter() - stage_started) * 1000),
+                )
     if agricultural_question and agricultural_result is None:
         knowledge_retriever = getattr(agricultural_pipeline, "retrieve_knowledge", None)
         if callable(knowledge_retriever):
@@ -195,11 +223,20 @@ def handle_message(
                 )
         sources = RetrievalService.source_documents(retrieved)
         knowledge_result = AgriculturalKnowledgeResult(citations=sources)
-    result = (
-        None
-        if agricultural_result is not None
-        else WeatherTool(session, user_id, request.farm_id or conversation.farm_id).run(intent)
-    )
+    result = None
+    if agricultural_result is None and intent != WeatherIntent.UNKNOWN:
+        stage_started = time.perf_counter()
+        result = WeatherTool(
+            session,
+            user_id,
+            request.farm_id or conversation.farm_id,
+            http_client=weather_client,
+            redis_client=weather_redis_client,
+        ).run(intent)
+        logger.info(
+            "chat stage=weather duration_ms=%d",
+            round((time.perf_counter() - stage_started) * 1000),
+        )
     fallback_explanation = (
         agricultural_result.explanation
         if agricultural_result is not None
@@ -213,6 +250,8 @@ def handle_message(
         if knowledge_result is not None
         else _agricultural_help()
         if agricultural_question and result is None
+        else "I can help with current weather, forecasts, rainfall, and weather warnings."
+        if intent == WeatherIntent.UNKNOWN
         else WeatherExplanationService().explain(result, request.language)
     )
     if result is not None and result.weather_stale:
@@ -228,7 +267,22 @@ def handle_message(
             if gemini_client is not None
             else GeminiChatService(get_settings())
         )
-        explanation = gemini.respond(request.content, request.language, fallback_explanation)
+        logger.info("chat Gemini calls=1 streaming=%s", stream_callback is not None)
+        stage_started = time.perf_counter()
+        if stream_callback is None:
+            explanation = gemini.respond(request.content, request.language, fallback_explanation)
+        else:
+            streamed_parts = []
+            for part in gemini.respond_stream(
+                request.content, request.language, fallback_explanation
+            ):
+                stream_callback(part)
+                streamed_parts.append(part)
+            explanation = "".join(streamed_parts)
+        logger.info(
+            "chat stage=gemini duration_ms=%d",
+            round((time.perf_counter() - stage_started) * 1000),
+        )
     assistant_message = Message(
         conversation_id=conversation.id,
         role=MessageRole.ASSISTANT,
@@ -236,6 +290,18 @@ def handle_message(
     )
     session.add(assistant_message)
     session.flush()
+    logger.info(
+        "chat service duration_ms=%d llm_calls=%d",
+        round((time.perf_counter() - request_started) * 1000),
+        int(
+            not (
+                result is not None
+                and result.weather_stale
+                or agricultural_result is not None
+                and agricultural_result.decision.decision_type == DecisionType.IRRIGATION
+            )
+        ),
+    )
     return (
         conversation,
         assistant_message,
@@ -337,12 +403,27 @@ def _is_clearly_general_question(content: str) -> bool:
     )
 
 
-def _retrieval_service(session: Session, client: httpx.Client | None = None) -> RetrievalService:
+def _retrieval_service(
+    session: Session,
+    client: httpx.Client | None = None,
+    cache_client: Redis | None = None,
+) -> RetrievalService:
     """Build the pgvector-backed RAG service with the migration's 1536 dimensions."""
     settings = get_settings()
     repository = PgVectorChunkRepository(session.get_bind())
     embeddings = create_embedding_provider(settings, client=client)
-    return RetrievalService(repository, embeddings, settings.rag_minimum_score)
+    if embeddings is not None and cache_client is not None:
+        embeddings = RedisCachedEmbeddingProvider(
+            embeddings,
+            cache_client,
+            settings.rag_embedding_cache_ttl_seconds,
+        )
+    return RetrievalService(
+        repository,
+        embeddings,
+        settings.rag_minimum_score,
+        settings.rag_retrieval_top_k,
+    )
 
 
 def _load_thresholds() -> AgriculturalThresholds:

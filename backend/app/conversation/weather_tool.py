@@ -5,13 +5,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+import httpx
+from redis import Redis
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.domain.models import Farm, WeatherAlert, WeatherForecast, WeatherObservation
+from app.weather.cache import WeatherCacheBackend
 from app.weather.factory import build_cache, build_provider
-from app.weather.providers import WeatherProviderError
+from app.weather.providers import WeatherProvider, WeatherProviderError
 from app.weather.service import WeatherService
 from app.weather.types import NormalizedWeather
 
@@ -43,10 +46,24 @@ class WeatherResult:
 class WeatherTool:
     """Read only verified weather records for a farmer-owned farm."""
 
-    def __init__(self, session: Session, user_id: UUID, farm_id: UUID | None = None) -> None:
+    def __init__(
+        self,
+        session: Session,
+        user_id: UUID,
+        farm_id: UUID | None = None,
+        *,
+        provider: WeatherProvider | None = None,
+        cache: WeatherCacheBackend | None = None,
+        http_client: httpx.Client | None = None,
+        redis_client: Redis | None = None,
+    ) -> None:
         self.session = session
         self.user_id = user_id
         self.farm_id = farm_id
+        self.provider = provider
+        self.cache = cache
+        self.http_client = http_client
+        self.redis_client = redis_client
 
     def _farm(self) -> Farm | None:
         statement = select(Farm).where(Farm.owner_id == self.user_id)
@@ -105,10 +122,24 @@ class WeatherTool:
                 return None
             needs_refresh = latest_forecast_issued_at is not None
         settings = get_settings()
+        provider = self.provider
+        if provider is None:
+            provider = (
+                build_provider(settings, self.http_client)
+                if self.http_client is not None
+                else build_provider(settings)
+            )
+        cache = self.cache
+        if cache is None:
+            cache = (
+                build_cache(settings, redis_client=self.redis_client)
+                if self.redis_client is not None
+                else build_cache(settings)
+            )
         return WeatherService(
             self.session,
-            build_provider(settings),
-            build_cache(settings),
+            provider,
+            cache,
         ).get_weather(farm, refresh=needs_refresh)
 
     def current_weather(
@@ -122,8 +153,10 @@ class WeatherTool:
         current = None
         source = None
         normalized_current = fallback_weather.current if fallback_weather else None
-        if fallback_weather is not None and normalized_current is not None and (
-            observation is None or normalized_current.observed_at > observation.observed_at
+        if (
+            fallback_weather is not None
+            and normalized_current is not None
+            and (observation is None or normalized_current.observed_at > observation.observed_at)
         ):
             observed_at = normalized_current.observed_at
             current = {
@@ -272,6 +305,7 @@ class WeatherTool:
             ),
             freshness_at=observed_at,
         )
+
     def alerts(self, farm: Farm) -> WeatherResult:
         now = datetime.now(UTC)
         alerts = self.session.scalars(

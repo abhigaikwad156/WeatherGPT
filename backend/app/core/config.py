@@ -46,10 +46,13 @@ class Settings(BaseSettings):
     nominatim_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.6-flash"
+    gemini_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     gemini_max_retries: int = Field(default=3, ge=0, le=5)
     gemini_retry_backoff_seconds: float = Field(default=1.0, ge=0, le=30)
     rag_embedding_model: str = "gemini-embedding-001"
     rag_embedding_dimension: int = Field(default=1536, ge=1)
+    rag_embedding_cache_ttl_seconds: int = Field(default=86_400, gt=0, le=604_800)
+    rag_retrieval_top_k: int = Field(default=5, ge=1, le=20)
     embedding_provider: Literal["gemini", "alibaba", "cohere"] = "gemini"
     dashscope_api_key: str | None = None
     dashscope_base_url: str | None = None

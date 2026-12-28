@@ -16,7 +16,7 @@ def test_gemini_response_uses_key_and_returns_generated_text() -> None:
         prompt = json.loads(request.content)
         instruction = prompt["system_instruction"]["parts"][0]["text"]
         assert "Use supplied excerpts for source-grounded claims" in instruction
-        assert "answer ordinary farming questions" in instruction
+        assert "You are WeatherGPT, a practical agricultural assistant." in instruction
         assert "Never invent local conditions" in instruction
         assert "Do not state crop-specific stage durations" in instruction
         generation_config = json.loads(request.content)["generationConfig"]
@@ -48,6 +48,83 @@ def test_gemini_response_requires_a_key() -> None:
 
     with pytest.raises(GeminiConfigurationError, match="GEMINI_API_KEY"):
         service.respond("Hello", "en", "No context")
+
+
+def test_gemini_stream_response_yields_text_and_logs_usage(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="app.conversation.gemini")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/models/gemini-3.6-flash:streamGenerateContent")
+        assert request.url.params["alt"] == "sse"
+        events = (
+            {"candidates": [{"content": {"parts": [{"text": "Grounded "}]}}]},
+            {
+                "candidates": [{"content": {"parts": [{"text": "answer."}]}}],
+                "usageMetadata": {
+                    "promptTokenCount": 32,
+                    "candidatesTokenCount": 4,
+                    "totalTokenCount": 36,
+                },
+            },
+        )
+        body = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=body,
+        )
+
+    service = GeminiChatService(
+        Settings(
+            jwt_secret_key="x" * 32,
+            gemini_api_key="test-key",
+            gemini_model="gemini-3.6-flash",
+        ),
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    assert list(service.respond_stream("Question", "en", "Verified context")) == [
+        "Grounded ",
+        "answer.",
+    ]
+    assert "prompt_tokens=32 output_tokens=4 total_tokens=36" in caplog.text
+
+
+def test_gemini_stream_does_not_retry_after_partial_output(monkeypatch) -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        events = [
+            {"candidates": [{"content": {"parts": [{"text": "Partial"}]}}]},
+            {
+                "candidates": [
+                    {
+                        "content": {"parts": [{"text": " incomplete"}]},
+                        "finishReason": "MAX_TOKENS",
+                    }
+                ]
+            },
+        ]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(f"data: {json.dumps(event)}\n\n" for event in events),
+        )
+
+    monkeypatch.setattr("app.conversation.gemini.time.sleep", lambda _delay: None)
+    service = GeminiChatService(
+        Settings(jwt_secret_key="x" * 32, gemini_api_key="test-key", gemini_max_retries=3),
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    response = service.respond_stream("Question", "en", "Verified context")
+
+    assert next(response) == "Partial"
+    assert next(response) == " incomplete"
+    with pytest.raises(GeminiResponseError, match="response limit"):
+        next(response)
+    assert calls == 1
 
 
 def test_gemini_response_surfaces_provider_errors() -> None:

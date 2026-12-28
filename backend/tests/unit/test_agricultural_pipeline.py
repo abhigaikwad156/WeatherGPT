@@ -359,6 +359,42 @@ def test_clearly_general_question_skips_agricultural_rag(
     assert result is None
 
 
+def test_general_message_skips_weather_farm_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeSession:
+        def __init__(self) -> None:
+            self.items: list[object] = []
+
+        def add(self, item: object) -> None:
+            self.items.append(item)
+
+        def flush(self) -> None:
+            for item in self.items:
+                if isinstance(item, (Conversation, Message)) and item.id is None:
+                    item.id = uuid4()
+
+    class FakeGemini:
+        def __init__(self, *_args: object) -> None:
+            pass
+
+        def respond(self, *_args: object) -> str:
+            return "Hello."
+
+    def unexpected_weather(*_args: object) -> None:
+        raise AssertionError("General chat must not perform a weather farm lookup")
+
+    monkeypatch.setattr(conversation_service, "GeminiChatService", FakeGemini)
+    monkeypatch.setattr(conversation_service.WeatherTool, "run", unexpected_weather)
+
+    _conversation, message, _intent, result = conversation_service.handle_message(
+        FakeSession(),
+        USER_ID,
+        ConversationMessageRequest(content="Hello", language="en"),
+    )
+
+    assert message.content == "Hello."
+    assert result is None
+
+
 def test_general_agriculture_question_without_farm_uses_rag_and_returns_citations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -16,6 +16,28 @@ class DatabaseFarmerContextTool:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def get_contexts(self, user_id: UUID, farm_id: UUID | None) -> tuple[FarmerContext, ...]:
+        statement = (
+            select(Farm, FarmerCrop, Crop, User)
+            .outerjoin(
+                FarmerCrop,
+                and_(
+                    FarmerCrop.farm_id == Farm.id,
+                    FarmerCrop.farmer_id == user_id,
+                    FarmerCrop.is_active.is_(True),
+                ),
+            )
+            .outerjoin(Crop, Crop.id == FarmerCrop.crop_id)
+            .join(User, User.id == Farm.owner_id)
+            .where(Farm.owner_id == user_id)
+        )
+        if farm_id is not None:
+            statement = statement.where(Farm.id == farm_id)
+        rows = self.session.execute(
+            statement.order_by(Farm.created_at.asc(), FarmerCrop.id.asc())
+        ).all()
+        return tuple(self._to_context(row) for row in rows)
+
     def get_context(
         self, user_id: UUID, farm_id: UUID | None, crop: str | None
     ) -> FarmerContext | None:
@@ -40,6 +62,10 @@ class DatabaseFarmerContextTool:
         row = self.session.execute(statement.order_by(Farm.created_at.asc())).first()
         if row is None:
             return None
+        return self._to_context(row)
+
+    @staticmethod
+    def _to_context(row: tuple[Farm, FarmerCrop | None, Crop | None, User]) -> FarmerContext:
         farm, farmer_crop, crop_record, user = row
         today = datetime.now(UTC).date()
         return FarmerContext(

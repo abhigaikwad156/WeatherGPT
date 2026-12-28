@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from redis.exceptions import RedisError
 
 from app.rag.chunking import chunk_document
 from app.rag.embeddings import (
@@ -13,6 +14,7 @@ from app.rag.embeddings import (
     CohereEmbeddingProvider,
     GeminiEmbeddingProvider,
     HashEmbeddingProvider,
+    RedisCachedEmbeddingProvider,
 )
 from app.rag.extract import extract_text
 from app.rag.ingest_cli import ingest_source
@@ -28,6 +30,79 @@ from app.rag.types import (
     SourceMetadata,
 )
 from app.rag.web import fetch_web_document
+
+
+def test_redis_embedding_cache_reuses_and_scopes_embeddings() -> None:
+    class MemoryRedis:
+        values: dict[str, str] = {}
+
+        def get(self, key: str) -> str | None:
+            return self.values.get(key)
+
+        def setex(self, key: str, ttl: int, value: str) -> None:
+            assert ttl == 60
+            self.values[key] = value
+
+    class CountingProvider(HashEmbeddingProvider):
+        calls = 0
+
+        def embed(self, text: str, *, task_type: str = "RETRIEVAL_QUERY"):
+            self.calls += 1
+            return super().embed(text, task_type=task_type)
+
+    provider = CountingProvider(dimension=8)
+    redis = MemoryRedis()
+    cached = RedisCachedEmbeddingProvider(provider, redis, ttl_seconds=60)
+
+    first = cached.embed("private farm query")
+    second = cached.embed("private farm query")
+
+    assert first == second
+    assert provider.calls == 1
+    assert all("private farm query" not in key for key in redis.values)
+
+
+def test_redis_embedding_cache_falls_back_when_redis_is_unavailable() -> None:
+    class UnavailableRedis:
+        def get(self, _key: str) -> None:
+            raise RedisError("offline")
+
+        def setex(self, _key: str, _ttl: int, _value: str) -> None:
+            raise RedisError("offline")
+
+    provider = HashEmbeddingProvider(dimension=8)
+    cached = RedisCachedEmbeddingProvider(provider, UnavailableRedis(), ttl_seconds=60)
+
+    assert cached.embed("soybean question") == provider.embed("soybean question")
+
+
+def test_rag_context_deduplicates_exact_same_page_excerpts_without_losing_citations() -> None:
+    document_id = uuid4()
+    source = metadata(page_number=4)
+    first = DocumentChunk(document_id, uuid4(), "Reviewed guidance.", source, 0)
+    duplicate = DocumentChunk(document_id, uuid4(), "Reviewed guidance.", source, 1)
+    other_page = DocumentChunk(
+        document_id, uuid4(), "Reviewed guidance.", metadata(page_number=5), 2
+    )
+    other_source = DocumentChunk(
+        uuid4(), uuid4(), "Reviewed guidance.", metadata(source_id="another-guide"), 0
+    )
+    retrieved = [
+        RetrievedChunk(first, 0.9),
+        RetrievedChunk(duplicate, 0.8),
+        RetrievedChunk(other_page, 0.7),
+        RetrievedChunk(other_source, 0.6),
+    ]
+
+    context = RetrievalService.context(retrieved)
+    citations = RetrievalService.source_documents(retrieved)
+
+    assert len(context) == 3
+    assert {citation["source_id"] for citation in citations} == {
+        "gov-001",
+        "another-guide",
+    }
+    assert citations[0]["page_numbers"] == [4, 5]
 
 
 def metadata(**changes: object) -> SourceMetadata:

@@ -15,6 +15,7 @@ from redis import Redis
 from redis.exceptions import RedisError
 from upstash_redis.asyncio import Redis as AsyncUpstashRedis
 
+from app.core.metrics import record_cache_lookup
 from app.weather.types import DailyWeather, HourlyWeather, NormalizedWeather, SevereWeather
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,9 @@ class WeatherCache:
         except RedisError as error:
             logger.warning("Weather cache read failed (%s)", type(error).__name__)
             return None
-        return _deserialize_weather(raw, farm_id)
+        weather = _deserialize_weather(raw, farm_id)
+        record_cache_lookup("weather", hit=weather is not None)
+        return weather
 
     def set(
         self,
@@ -169,7 +172,9 @@ class UpstashWeatherCache(WeatherCache):
         except Exception as error:
             logger.warning("Upstash weather cache read failed (%s)", type(error).__name__)
             return None
-        return _deserialize_weather(raw, farm_id)
+        weather = _deserialize_weather(raw, farm_id)
+        record_cache_lookup("weather", hit=weather is not None)
+        return weather
 
     def set(
         self,

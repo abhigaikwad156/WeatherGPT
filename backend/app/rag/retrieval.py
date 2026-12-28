@@ -1,6 +1,7 @@
 """Retrieval and context filtering boundary before an LLM."""
 
 import logging
+import time
 from dataclasses import replace
 
 from app.rag.embeddings import EmbeddingProvider
@@ -46,23 +47,29 @@ class RetrievalService:
         repository: ChunkRepository,
         embedding_provider: EmbeddingProvider | None,
         minimum_score: float = 0.0,
+        default_limit: int = 5,
     ):
         if not -1.0 <= minimum_score <= 1.0:
             raise ValueError("minimum_score must be between -1 and 1")
+        if default_limit <= 0:
+            raise ValueError("default_limit must be positive")
         self.repository = repository
         self.embedding_provider = embedding_provider
         self.minimum_score = minimum_score
+        self.default_limit = default_limit
 
     def retrieve(
         self,
         query: str,
         *,
-        limit: int = 5,
+        limit: int | None = None,
         filters: RetrievalFilter | None = None,
         minimum_score: float | None = None,
     ) -> list[RetrievedChunk]:
+        started = time.perf_counter()
         if not query.strip():
             raise ValueError("query must not be empty")
+        limit = self.default_limit if limit is None else limit
         if limit <= 0:
             raise ValueError("limit must be positive")
         score_floor = self.minimum_score if minimum_score is None else minimum_score
@@ -71,8 +78,14 @@ class RetrievalService:
         filters = self._query_filters(query, filters)
         if self.embedding_provider is None:
             logger.warning("Agricultural embeddings are unavailable; using lexical retrieval")
+            query_started = time.perf_counter()
             results = self.repository.search_text(query, limit, filters)
+            logger.info(
+                "rag retrieval mode=lexical duration_ms=%d",
+                round((time.perf_counter() - query_started) * 1000),
+            )
             return [result for result in results if result.score >= score_floor]
+        embedding_started = time.perf_counter()
         try:
             embedding = tuple(self.embedding_provider.embed(query))
         except RuntimeError as error:
@@ -82,6 +95,11 @@ class RetrievalService:
             )
             results = self.repository.search_text(query, limit, filters)
             return [result for result in results if result.score >= score_floor]
+        finally:
+            logger.info(
+                "chat stage=embedding duration_ms=%d",
+                round((time.perf_counter() - embedding_started) * 1000),
+            )
         provider_name = getattr(self.embedding_provider, "provider_name", None)
         model_name = getattr(self.embedding_provider, "model_name", None)
         embedding_filters = RetrievalFilter(
@@ -106,8 +124,21 @@ class RetrievalService:
             preferred_season=filters.preferred_season if filters else None,
             preferred_topic=filters.preferred_topic if filters else None,
         )
-        results = self.repository.search(embedding, limit, embedding_filters)
-        return [result for result in results if result.score >= score_floor]
+        query_started = time.perf_counter()
+        try:
+            results = self.repository.search(embedding, limit, embedding_filters)
+        finally:
+            logger.info(
+                "chat stage=vector_search duration_ms=%d",
+                round((time.perf_counter() - query_started) * 1000),
+            )
+        filtered_results = [result for result in results if result.score >= score_floor]
+        logger.info(
+            "chat stage=rag_retrieval duration_ms=%d result_count=%d",
+            round((time.perf_counter() - started) * 1000),
+            len(filtered_results),
+        )
+        return filtered_results
 
     @staticmethod
     def _query_filters(query: str, filters: RetrievalFilter | None) -> RetrievalFilter:
@@ -173,8 +204,13 @@ class RetrievalService:
     @staticmethod
     def context(results: list[RetrievedChunk]) -> list[dict[str, object]]:
         contexts: list[dict[str, object]] = []
+        seen_excerpts: set[tuple[str, int | None, str]] = set()
         for result in results:
             metadata = result.chunk.metadata
+            excerpt_key = (metadata.source_id, metadata.page_number, result.chunk.text)
+            if excerpt_key in seen_excerpts:
+                continue
+            seen_excerpts.add(excerpt_key)
             source: dict[str, object] = {
                 "source_id": metadata.source_id,
                 "title": metadata.title,

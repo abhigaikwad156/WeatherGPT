@@ -335,18 +335,44 @@ class AgriculturalChatPipeline:
         language: str = "mr",
         farm_id: UUID | None = None,
     ) -> AgriculturalPipelineResult:
-        initial = self.farmer_tool.get_context(user_id, farm_id, None)
+        get_contexts = getattr(self.farmer_tool, "get_contexts", None)
+        contexts = get_contexts(user_id, farm_id) if callable(get_contexts) else ()
+        initial = (
+            contexts[0]
+            if contexts
+            else self.farmer_tool.get_context(user_id, farm_id, None)
+            if not callable(get_contexts)
+            else None
+        )
         if initial is None:
             raise ValueError("No owned farm is available for this question")
         list_crops = getattr(self.farmer_tool, "list_crops", None)
-        known_crops = list_crops(user_id, farm_id) if callable(list_crops) else ()
+        known_crops = (
+            tuple(context.crop for context in contexts if context.crop)
+            if callable(get_contexts)
+            else list_crops(user_id, farm_id)
+            if callable(list_crops)
+            else ()
+        )
         entities = self.extractor.extract(
             question,
             known_crops=known_crops or ((initial.crop,) if initial.crop else ()),
             profile_location=initial.location,
             growth_stage=initial.growth_stage,
         )
-        farmer = self.farmer_tool.get_context(user_id, farm_id, entities.crop)
+        farmer = (
+            next(
+                (
+                    context
+                    for context in contexts
+                    if entities.crop is None
+                    or (context.crop and context.crop.casefold() == entities.crop.casefold())
+                ),
+                None,
+            )
+            if callable(get_contexts)
+            else self.farmer_tool.get_context(user_id, farm_id, entities.crop)
+        )
         if farmer is None:
             raise ValueError("No matching farmer crop is available for this question")
         if entities.requested_action is None:
@@ -438,18 +464,45 @@ class AgriculturalChatPipeline:
     ) -> tuple[list[RetrievedChunk], FarmerContext | None]:
         if self.retrieval_service is None:
             return [], None
-        initial = self.farmer_tool.get_context(user_id, farm_id, None)
+        get_contexts = getattr(self.farmer_tool, "get_contexts", None)
+        contexts = get_contexts(user_id, farm_id) if callable(get_contexts) else ()
+        initial = (
+            contexts[0]
+            if contexts
+            else self.farmer_tool.get_context(user_id, farm_id, None)
+            if not callable(get_contexts)
+            else None
+        )
         if initial is None:
             return self.retrieval_service.retrieve(question), None
         list_crops = getattr(self.farmer_tool, "list_crops", None)
-        known_crops = list_crops(user_id, farm_id) if callable(list_crops) else ()
+        known_crops = (
+            tuple(context.crop for context in contexts if context.crop)
+            if callable(get_contexts)
+            else list_crops(user_id, farm_id)
+            if callable(list_crops)
+            else ()
+        )
         entities = self.extractor.extract(
             question,
             known_crops=known_crops or ((initial.crop,) if initial.crop else ()),
             profile_location=initial.location,
             growth_stage=initial.growth_stage,
         )
-        farmer = self.farmer_tool.get_context(user_id, farm_id, entities.crop or initial.crop)
+        selected_crop = entities.crop or initial.crop
+        farmer = (
+            next(
+                (
+                    context
+                    for context in contexts
+                    if selected_crop is None
+                    or (context.crop and context.crop.casefold() == selected_crop.casefold())
+                ),
+                None,
+            )
+            if callable(get_contexts)
+            else self.farmer_tool.get_context(user_id, farm_id, selected_crop)
+        )
         if farmer is None:
             return self.retrieval_service.retrieve(question), None
         retrieval_query = " ".join(

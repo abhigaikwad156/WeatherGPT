@@ -35,11 +35,17 @@ The implementation is in [`backend/app/rag/`](../backend/app/rag/):
    must remain 1536. `HashEmbeddingProvider` is only
    deterministic test scaffolding. Document ingestion uses each provider's batch API and
    preserves source chunk order; query embeddings use the same selected provider and model.
+   When Redis is configured, exact query embeddings are cached for
+   `RAG_EMBEDDING_CACHE_TTL_SECONDS` (default 86,400). Cache keys are hashed and include
+   the provider, model, dimension, and task type. A Redis failure falls back to the
+   configured embedding provider. Retrieved documents and generated advice are not cached.
    Gemini HTTP 429 responses honor the retry delay and activate a process-wide cooldown for
    that model/key combination.
 5. `postgres.py` stores embeddings in PostgreSQL `pgvector` and filters metadata in SQL.
 6. `retrieval.py` applies query embedding, metadata filters, score thresholds, and emits
-   source-bearing context for an LLM.
+   source-bearing context for an LLM. The default retrieval count remains five chunks and
+   can be configured with `RAG_RETRIEVAL_TOP_K` (1–20); the relevance threshold remains
+   independently calibrated.
 
 ## Trusted-source policy
 
